@@ -27,7 +27,7 @@ RUN TRIPLE="$(cat /target)" && \
     cp "target/${TRIPLE}/release/libation-webviewer" /out/libation-webviewer
 
 # ---- runtime ----
-FROM gcr.io/distroless/static-debian13:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/libation-webviewer /libation-webviewer
 ENV CACHE_DIR=/cache
 USER nonroot
