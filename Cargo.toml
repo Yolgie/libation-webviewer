@@ -25,11 +25,10 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 mime_guess = "2"
 
 # Persistence
-# rusqlite pinned to 0.39 to match r2d2_sqlite 0.34's hard rusqlite dep.
-# Bump together when r2d2_sqlite ships a release tracking rusqlite 0.40.
-rusqlite = { version = "0.39", features = ["bundled"] }
+# Keep rusqlite compatible with r2d2_sqlite so both use one bundled SQLite.
+rusqlite = { version = "0.43", features = ["bundled"] }
 r2d2 = "0.8"
-r2d2_sqlite = "0.34"
+r2d2_sqlite = "0.38"
 
 # Cover extraction
 mp4ameta = "0.13"
