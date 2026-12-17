@@ -3,29 +3,41 @@ tag-template: "v$RESOLVED_VERSION"
 
 categories:
   - title: "Features"
-    labels: ["feature", "enhancement"]
+    when:
+      labels: ["feature", "enhancement"]
   - title: "Fixes"
-    labels: ["fix", "bug"]
+    when:
+      labels: ["fix", "bug"]
   - title: "Docs"
-    labels: ["docs", "documentation"]
+    when:
+      labels: ["docs", "documentation"]
   - title: "Dependencies"
-    labels: ["dependencies"]
+    when:
+      labels: ["dependencies"]
   - title: "Internal"
-    labels: ["chore", "refactor", "ci"]
+    when:
+      labels: ["chore", "refactor", "ci"]
 
-change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+  # Keep version selection independent of the displayed changelog category.
+  - type: version-resolver
+    semver-increment: major
+    when:
+      label: major
+  - type: version-resolver
+    semver-increment: minor
+    when:
+      labels: ["minor", "feature", "enhancement"]
+  - type: version-resolver
+    semver-increment: patch
+    when:
+      labels: ["patch", "fix", "bug", "dependencies"]
+  - type: version-resolver
+    semver-increment: patch
+
+change-template: "- $CHANGE_TITLE @$CHANGE_AUTHOR ($CHANGE_REFERENCE)"
 no-changes-template: "- No user-facing changes."
 
 template: |
   ## Changes
 
   $CHANGES
-
-version-resolver:
-  major:
-    labels: ["major"]
-  minor:
-    labels: ["minor", "feature", "enhancement"]
-  patch:
-    labels: ["patch", "fix", "bug", "dependencies"]
-  default: patch
