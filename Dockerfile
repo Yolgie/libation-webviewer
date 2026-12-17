@@ -3,8 +3,7 @@ FROM rust:1-bookworm AS builder
 ARG TARGETARCH
 
 # buildx sets TARGETARCH for each platform leg; pick the matching musl
-# triple so each platform builds natively (under QEMU when the runner
-# arch != target arch).
+# triple so each platform builds natively on its matching release runner.
 RUN case "$TARGETARCH" in \
         amd64) TRIPLE="x86_64-unknown-linux-musl" ;; \
         arm64) TRIPLE="aarch64-unknown-linux-musl" ;; \
