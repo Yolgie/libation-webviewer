@@ -106,3 +106,15 @@ jobs:
             grep -Ex 'sha256:[0-9a-f]{64}' "digests/$arch.digest"
           done
           [[ $(cat digests/amd64.digest) != "$(cat digests/arm64.digest)" ]]
+
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Preview the changelog without updating the draft release
+        uses: release-drafter/release-drafter@4d75298e00d9e34c483e5ff8c68d0ea1c1940c1e  # v7
+        with:
+          dry-run: true
+          publish: false
