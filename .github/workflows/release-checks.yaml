@@ -116,5 +116,6 @@ jobs:
       - name: Preview the changelog without updating the draft release
         uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7  # v8.0.0
         with:
+          config-name: release-drafter.yml@${{ github.sha }}
           dry-run: true
           publish: false
