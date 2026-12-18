@@ -13,6 +13,14 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
 - The SonarQube workflow now exports public scan results as a downloadable
   JSON artifact on `main` and same-repository pull requests.
 
+### Documentation
+
+- Publish the [private installation roadmap](./ROADMAP.md) and
+  [audit baseline](./docs/audit-f526a4b.md). Explain the data protection
+  goal and experimental write path. The Docker quick start now binds to
+  loopback and uses a dedicated read-only database directory. Document
+  supplementary group access for shared libraries.
+
 ### Fixed (live file scan, #16)
 
 - **New Libation downloads are visible without a container restart.**

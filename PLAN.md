@@ -1,5 +1,10 @@
 # Libation Library Web Viewer — Implementation Plan
 
+This is the original design and its amendments. Some intended behavior
+differs from the implementation. See the [audit](./docs/audit-f526a4b.md)
+for verified gaps, the [roadmap](./ROADMAP.md) for release decisions and
+the [README](./README.md) for current deployment guidance.
+
 ## Context
 
 A small self-hosted web viewer for a Dockerized Libation audiobook library.
