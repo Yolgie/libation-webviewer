@@ -115,6 +115,18 @@ just run            # local cargo run
 just image          # multi-arch docker build
 ```
 
+### SonarQube results
+
+Open the [sonar workflow](https://github.com/Yolgie/libation-webviewer/actions/workflows/sonar.yaml)
+and download **sonar-results** from a completed run. The JSON includes the
+commit, quality gate, metrics, unresolved issues and security hotspots.
+Use a `main` run for the whole project or a same-repository pull request
+run for changes in that PR. To refresh the project report on demand, use
+**Run workflow** on `main`. Artifacts expire after 14 days.
+
+The export only includes publicly readable results. The scan token stays
+in GitHub Actions. A failed quality gate still produces a report.
+
 ## Changelog
 
 See [`CHANGELOG.md`](./CHANGELOG.md). The `Unreleased` section is updated

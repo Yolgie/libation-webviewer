@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: sonar-${{ github.workflow }}-${{ github.ref }}
@@ -16,12 +17,10 @@ jobs:
   sonarqube:
     name: SonarQube Cloud
     runs-on: ubuntu-latest
-    # SONAR_TOKEN isn't exposed to PRs from forks, so the scan can't
-    # run there. Skip cleanly instead of failing — first-party pushes
-    # and forks reopened/synced by maintainers still cover the project.
+    # Fork PRs have no scan token. Manual refreshes target main only.
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || github.ref == 'refs/heads/main'
     steps:
       # Actions are pinned by commit SHA per the project's policy.
       # The trailing comment identifies the release or revision.
@@ -29,7 +28,26 @@ jobs:
         with:
           # Shallow clones disable blame-based "new code" detection.
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test SonarQube export
+        run: python3 -B -m unittest discover -s .github/scripts -p test_sonar_results.py
 
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079  # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      - name: Export public SonarQube results
+        timeout-minutes: 10
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/sonar_results.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sonar-results
+          path: ${{ runner.temp }}/sonar-results.json
+          if-no-files-found: error
+          retention-days: 14

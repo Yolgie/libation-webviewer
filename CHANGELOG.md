@@ -8,6 +8,11 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+
+- The SonarQube workflow now exports public scan results as a downloadable
+  JSON artifact on `main` and same-repository pull requests.
+
 ### Fixed (live file scan, #16)
 
 - **New Libation downloads are visible without a container restart.**
