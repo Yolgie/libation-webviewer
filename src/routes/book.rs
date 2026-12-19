@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::Path as StdPath;
 
 use askama::Template;
@@ -231,7 +232,7 @@ fn rfc5987_encode(s: &str) -> String {
 fn audio_mime_for(path: &StdPath) -> &'static str {
     match path
         .extension()
-        .and_then(|s| s.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or("")
         .to_ascii_lowercase()
         .as_str()

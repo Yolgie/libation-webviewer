@@ -5,6 +5,7 @@
 //! logged), which is the documented "no [ASIN] -> ignore" graceful path.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -51,7 +52,7 @@ pub fn find_book_folder(root: &Path, asin: &str) -> Option<PathBuf> {
         // Skip (don't abort) on names we can't parse as UTF-8 — a single
         // unrelated non-UTF-8 sibling shouldn't make every later ASIN
         // lookup fail depending on `readdir` order. Matches `scan_books`.
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             continue;
         };
         if parse_asin(name).as_deref() == Some(asin) {
@@ -95,7 +96,7 @@ pub fn scan_books(root: impl AsRef<Path>) -> HashMap<String, BookFiles> {
             Ok(t) if t.is_dir() => {}
             _ => continue,
         }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             continue;
         };
         let Some(asin) = parse_asin(name) else {
@@ -123,7 +124,7 @@ fn scan_book_dir(dir: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     };
     for f in read.flatten() {
         let fp = f.path();
-        let Some(ext) = fp.extension().and_then(|s| s.to_str()) else {
+        let Some(ext) = fp.extension().and_then(OsStr::to_str) else {
             continue;
         };
         match ext.to_ascii_lowercase().as_str() {

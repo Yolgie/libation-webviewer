@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !books_dir.exists() {
         warn!(path = %books_dir.display(), "LIBATION_BOOKS does not exist; covers will be placeholders");
     }
-    std::fs::create_dir_all(&cache_dir)?;
+    tokio::fs::create_dir_all(&cache_dir).await?;
 
     let enable_admin = env_truthy("ENABLE_ADMIN");
     let admin_password = std::env::var("ADMIN_PASSWORD")
