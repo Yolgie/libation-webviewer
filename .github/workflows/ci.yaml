@@ -1,9 +1,7 @@
 name: ci
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  # Called by sonar.yaml for PRs and main, and by schedule-tests.yaml.
   workflow_call:
 
 concurrency:
@@ -46,6 +44,7 @@ jobs:
         with:
           name: lcov
           path: lcov.info
+          if-no-files-found: error
 
       # Coverage delta is informational; reviewers enforce "tests for new code".
       - uses: romeovs/lcov-reporter-action@87a815f34ec27a5826abba44ce09bbc688da58fd  # v0.4.0

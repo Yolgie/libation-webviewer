@@ -208,8 +208,16 @@ Use a `main` run for the whole project or a same-repository pull request
 run for changes in that PR. To refresh the project report on demand, use
 **Run workflow** on `main`. Artifacts expire after 14 days.
 
-The export only includes publicly readable results. The scan token stays
-in GitHub Actions. A failed quality gate still produces a report.
+The workflow runs CI first. It shares the same `lcov.info` with the GitHub
+PR comment and SonarQube's Rust importer. The scan token stays in the scan
+job. A failed quality gate still produces a report.
+
+- `lcov` in the JSON shows whole-project Rust line coverage from
+  `cargo llvm-cov`, including inline tests. Download the **lcov** artifact
+  from the same run for per-file counts.
+- `measures` contains SonarQube's public metrics. Look for `coverage` on
+  `main` and `new_coverage` on PRs. PRs without executable changes may
+  have no new-code percentage. The job summary shows this as **N/A**.
 
 ## Changelog
 

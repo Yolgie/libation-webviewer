@@ -14,8 +14,17 @@ permissions:
   contents: read
 
 jobs:
+  # Run CI once, including for forks. Only the scan job gets SONAR_TOKEN.
+  ci:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/ci.yaml
+
   sonarqube:
     name: SonarQube Cloud
+    needs: ci
     runs-on: ubuntu-latest
     # Fork PRs have no scan token. Manual refreshes target main only.
     if: >-
@@ -32,6 +41,16 @@ jobs:
 
       - name: Test SonarQube export
         run: python3 -B -m unittest discover -s .github/scripts -p test_sonar_results.py
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: lcov
+
+      - name: Check Rust coverage before scanning
+        run: |
+          sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" lcov.info
+          grep -qE '^SF:src/.+\.rs$' lcov.info
+          grep -qE '^DA:[0-9]+,[0-9]+' lcov.info
 
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079  # v9.0.0
         env:

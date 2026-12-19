@@ -315,6 +315,8 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
 
 ### Fixed
 
+- Share CI's Rust coverage report with SonarQube and include LCOV line
+  totals in the downloadable scan results.
 - Use Tokio to create the cache directory asynchronously at startup.
 - `release.yaml`: lowercase the image owner so `ghcr.io` works regardless of
   the GitHub username's case.
