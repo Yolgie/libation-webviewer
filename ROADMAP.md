@@ -1,8 +1,16 @@
 # Roadmap to 1.0
 
-A successful installation lets someone browse their own library without
-giving the viewer permission to change it. They can upgrade, roll back or
-remove the viewer and keep using Libation. **Treat user data as irreplaceable.**
+**Treat user data as irreplaceable.** The viewer has two core workflows.
+
+- **Browse and download.** Find a book and save its existing files to a
+  device with read-only access to the library.
+- **Admin requeue.** From the same book page, an authorized operator can
+  [request a fresh download](./README.md#admin-requeue) for the next
+  Libation scan without opening a desktop session on the server.
+
+Read-only installation is the default. Operators who opt into writes
+need confidence that only the selected book changes. Both groups should
+be able to upgrade, roll back or remove the viewer and keep using Libation.
 
 [Release checklist](https://github.com/Yolgie/libation-webviewer/issues/17) · [Audit evidence](./docs/audit-f526a4b.md) · [Installation](./README.md#quick-start-docker) · [Original design](./PLAN.md)
 
@@ -66,8 +74,9 @@ and update [the 1.0 checklist](https://github.com/Yolgie/libation-webviewer/issu
 | Make the build and test setup reproducible | [Rust minimum](https://github.com/Yolgie/libation-webviewer/issues/55) · [Dependencies](https://github.com/Yolgie/libation-webviewer/issues/62) · [Fixtures](https://github.com/Yolgie/libation-webviewer/issues/63) · [Coverage](https://github.com/Yolgie/libation-webviewer/issues/66) |
 | Verify release artifacts before tags move | [Image promotion](https://github.com/Yolgie/libation-webviewer/issues/54) |
 
-**Exit check.** Demonstrate the rejected write cases, recovery from missing
-storage and a private read-only install. A deliberately broadened test query
+**Exit check.** Demonstrate a private read-only install, recovery from
+missing storage, a successful authenticated requeue on a test copy and
+the rejected write cases. A deliberately broadened test query
 must fail the regression suite. Record critical test results separately
 from the proposed 85% production line coverage target.
 
@@ -112,7 +121,9 @@ behavior with the test conditions.
 - [Publish support and contribution guidance](https://github.com/Yolgie/libation-webviewer/issues/76). Explain maintenance,
   distribution rights, safe reports and the project's independence.
 - [Invite independent testers](https://github.com/Yolgie/libation-webviewer/issues/77) to install a beta in their own private
-  environments. Keep writes off and collect only voluntary, redacted results.
+  environments. Start read-only and collect voluntary, redacted results.
+  Invite admins to test requeue separately on isolated, recoverable copies.
+  Follow the request through the next scan and verify the resulting file.
 
 **Exit check.** Aim for at least five independent, unaided installs over
 several weeks. Record where people needed help, retest fixes and stop the
@@ -125,6 +136,8 @@ trial if there is data loss, unintended access or a wrong-book download.
   and the software bill of materials.
 - [Rehearse upgrade, interruption, rollback and removal](https://github.com/Yolgie/libation-webviewer/issues/79) with writes
   disabled. Verify Libation and representative media after each step.
+  On an isolated, compatible setup, re-enable admin after the upgrade,
+  repeat the single-book requeue and verify the return to read-only mode.
 
 **Exit check.** A new operator can identify and verify a release, return
 to a known good viewer image and distinguish that procedure from restoring
@@ -134,8 +147,10 @@ a library. Link the results from the candidate notes.
 
 Use [the release checklist](https://github.com/Yolgie/libation-webviewer/issues/17) to record evidence, unresolved limitations
 and the final decision. Resolve serious data integrity, access and reliability
-defects before release. If write safety remains unproven, ship the supported
-viewer read-only with writes disabled and exclude requeue from stable support.
+defects before release. Aim to support both browsing and admin requeue
+on verified configurations. Document which versions passed the single-book
+write, concurrent scan and restore checks. Keep admin opt-in and identify
+any remaining write limitations explicitly.
 Publish matching images, GitHub release notes, changelog, compatibility
 matrix and recovery instructions. Verify the published digest with a fresh
 installation.

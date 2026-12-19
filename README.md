@@ -1,7 +1,9 @@
 # libation-webviewer
 
 Browse, search and download your [Libation](https://github.com/rmcrackan/Libation)
-audiobooks from a browser on your own private network.
+audiobooks from a browser on your own private network. If a file is missing
+or damaged, [sign in as an admin and requeue the book](#admin-requeue)
+for Libation's next scan.
 
 > **Our first goal is to treat your library as irreplaceable.**
 > Start with read-only mounts for your database and books. Give the viewer
@@ -18,10 +20,8 @@ Pre-1.0. Browsing, filters, cover art, live file discovery and downloads
 work with admin disabled. See the [roadmap](./ROADMAP.md) for release
 criteria and the [audit](./docs/audit-f526a4b.md) for known gaps.
 
-**Requeue is experimental and off by default.** Its only intended change
-to Libation data is setting the selected book's `UserDefinedItem.BookStatus`
-to `0`. Libation must run a subsequent scan to process the request.
-Keep writes disabled on your primary library while we
+**Admin requeue is a core workflow.** Writes are opt-in and currently
+experimental. Use an isolated copy while we
 [validate write safety](https://github.com/Yolgie/libation-webviewer/issues/48).
 
 ## Quick start (Docker)
@@ -65,6 +65,37 @@ Review the mounts and ports before using the [Compose example](./compose/).
 It currently publishes on all interfaces and adds a writable config mount
 even with admin disabled ([#56](https://github.com/Yolgie/libation-webviewer/issues/56)).
 The [Dockge example](./examples/dockge/) enables admin on a VPN.
+
+## Admin requeue
+
+Select a filename under **Files** to save an existing copy to your device.
+Choose **Re-queue for download** to ask Libation to fetch a fresh copy
+on the server. The viewer's only intended change to Libation data is setting
+`UserDefinedItem.BookStatus` to `0` for the selected book.
+
+### Try it on an isolated library
+
+1. Restore a backup to a separate test environment. Point the viewer and
+   the test Libation instance at that library. Keep the viewer's books
+   mount read-only. Libation itself needs to write to its test books folder.
+2. Keep the quick start's read-only database mount. Mount the **same test
+   database directory** a second time at `/data/db-rw` with write access.
+   The viewer needs permission to write SQLite journal files there. Set
+   `LIBATION_DB_RW=/data/db-rw/LibationContext.db`, matching the filename
+   in `LIBATION_DB`. Never point the two paths at different copies.
+3. Set `ENABLE_ADMIN=true` and a nonempty `ADMIN_PASSWORD`. Leaving the
+   password blank makes admin actions anonymous. Leave `ALLOW_UNKNOWN_SCHEMA`
+   unset and use [private HTTPS](#deployment-topology) for login.
+4. Choose **Admin login**, open the book, check its title and ASIN, then
+   choose **Re-queue for download**. Look for the **Queued** message.
+   If it is missing, check the viewer logs before retrying.
+5. Run the next Libation scan or wait for the scheduled run. A queued
+   request only records the status change. Check Libation's result and
+   use **Refresh** under **Files** to verify the new file.
+
+To return to read-only operation, disable admin, unset `LIBATION_DB_RW`,
+remove the writable database mount and recreate the viewer container.
+This stops future requests. It does not undo a status change already made.
 
 ## Deployment topology
 
@@ -118,7 +149,7 @@ the same effective behaviour as the original in-memory session map.
 
 - Read-only browse list with sort/filter, cover art, detail pages, download links
 - `.m4b` and `.mp3` first-class (embedded `covr` / `APIC` cover atoms)
-- Optional experimental requeue for a future Libation scan
+- [Admin requeue](#admin-requeue) for an individual book on the next Libation scan
 - Graceful degradation when metadata, cover, or files are missing
 - Multi-arch image (amd64 + arm64) signed with `cosign`, shipped with a CycloneDX SBOM
 
