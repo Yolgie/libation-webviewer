@@ -73,9 +73,9 @@ artifacts on flakes.
 Three smoke tests that mirror the existing handler-level coverage but
 verify the browser-side outcome:
 
-1. **Library filter swap.** Load `/`, type into the search input,
-   confirm the `<tbody>` (or list container) swaps to the filtered set
-   and that the URL bar reflects `?q=…`.
+1. **[Library filter swap](#library-filter-regression).** Verify that
+   the count, rows and browser URL agree through successive swaps and
+   history navigation.
 2. **Detail page Refresh button.** Load `/books/{asin}`. The files
    list is server-rendered inline as `#files-list` (the template
    `{% include "files_fragment.html" %}`s on first paint, so there
@@ -99,6 +99,39 @@ Each test boots the same `routes::router(state)` we already use in
 handler tests, against a fixture DB and a tempdir books root, on a
 random port. The test then drives the browser at
 `http://127.0.0.1:<port>/`.
+
+### Library filter regression
+
+Use a fresh browser profile and an isolated copy of the sample library.
+Exercise the real filter form with the bundled HTMX script. Wait for
+the expected URL and visible results after each action. A fixed delay
+or finding an already present section can miss a failed swap.
+
+1. Open `/`, record the initial book IDs and type `Hail Mary`. Check
+   that the search field retains focus, the query is in the URL and
+   “1 book” appears above Project Hail Mary. Confirm the original form
+   is still present so a full page navigation cannot mask a broken swap.
+2. Select Not downloaded. Both filters should appear in the URL. Expect
+   “0 books”, the empty message and no book rows. Switch back to All
+   and check that the single match returns.
+3. Clear the search. Expect `/` and the initial IDs. Sort by Length and
+   verify that Year 4 moves ahead of Project Hail Mary while the count
+   and set of IDs stay the same.
+4. Use Back and Forward to revisit recorded states. Reload the one-book
+   URL. At each step compare the URL, search text, selected filters, count
+   and ordered IDs with the corresponding original state.
+
+Also check history when requests overlap. Hold the first Back response
+while navigating Back a second time, then release it. Repeat with a
+pending search response while navigating Back. In both cases the last
+navigation must determine the URL, filters and rows. Pressing Enter on
+an already applied search must leave the history length unchanged and
+one Back action must return to the previous distinct query.
+
+After every successful transition, locate the new `#library-results`.
+Check that the page has exactly one results section and one
+`#library-count` inside it. Compare the count with the number of rows
+containing book links, excluding the empty message row.
 
 ## CI / dev environment changes
 

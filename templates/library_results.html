@@ -1,0 +1,16 @@
+<section id="library-results">
+<p id="library-count" role="status">{{ books.len() }} book{% if books.len() != 1 %}s{% endif %}</p>
+<table>
+<thead>
+<tr>
+    <th></th>
+    <th>Title</th>
+    <th>Author</th>
+    <th>Narrator</th>
+    <th>Length</th>
+    <th>Status</th>
+</tr>
+</thead>
+{% include "library_rows.html" %}
+</table>
+</section>

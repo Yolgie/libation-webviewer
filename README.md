@@ -187,6 +187,18 @@ just run            # local cargo run
 just image          # multi-arch docker build
 ```
 
+### Choosing HTMX swap targets
+
+Render elements that change together in one Askama template and swap them
+as a unit. For example, a filtered list, its count and its empty state
+describe the same query. Include the same template on the initial page
+and return it from the HTMX endpoint so a refresh shows the same result.
+
+Keep controls such as the search box outside the swap target to preserve
+focus while typing. With `outerHTML`, return the target's ID on the new
+root element so the next request can find it. Reserve out-of-band swaps
+for independent parts of the page, such as a global notification.
+
 ### SonarQube results
 
 Open the [sonar workflow](https://github.com/Yolgie/libation-webviewer/actions/workflows/sonar.yaml)
