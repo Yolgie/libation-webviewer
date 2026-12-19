@@ -18,9 +18,9 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
 - Publish the [private installation roadmap](./ROADMAP.md) and
   [audit baseline](./docs/audit-f526a4b.md). Explain the data protection
   goal and how to rehearse admin requeue on an isolated library.
-  The Docker quick start now binds to
-  loopback and uses a dedicated read-only database directory. Document
-  supplementary group access for shared libraries.
+  Clarify the 404, 401 and 503 responses to requeue requests.
+  The Docker quick start now binds to loopback, uses a dedicated read-only
+  database directory and explains supplementary group access for shared libraries.
 
 ### Fixed (live file scan, #16)
 

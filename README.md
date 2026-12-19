@@ -97,6 +97,14 @@ To return to read-only operation, disable admin, unset `LIBATION_DB_RW`,
 remove the writable database mount and recreate the viewer container.
 This stops future requests. It does not undo a status change already made.
 
+### Troubleshoot requeue requests
+
+| HTTP response | What to check |
+| --- | --- |
+| 404 Not Found | With admin disabled, the requeue route is absent. If admin is enabled, verify that the ASIN exists in the library. |
+| 401 Unauthorized | The viewer requires a password. Sign in again and check that the browser sends the session cookie over HTTPS. |
+| 503 Service Unavailable | Admin is enabled and authorization passed. Check the schema warning first, then verify that `LIBATION_DB_RW` is set. |
+
 ## Deployment topology
 
 For access from other trusted devices, put a **private TLS-terminating
@@ -161,10 +169,10 @@ the same effective behaviour as the original in-memory session map.
 | `LIBATION_BOOKS`       | _required_       | Path to the books folder inside the container                                                  |
 | `CACHE_DIR`            | `/cache`         | Writable dir for the cover/thumb cache                                                         |
 | `LISTEN_ADDR`          | `0.0.0.0:8080`   | Bind address                                                                                   |
-| `ENABLE_ADMIN`         | `false`          | Mount the admin routes                                                                         |
+| `ENABLE_ADMIN`         | `false`          | Mount the admin routes. When disabled, login, logout and requeue return HTTP 404. |
 | `ADMIN_PASSWORD`       | _unset_          | Plain-text password. Empty + `ENABLE_ADMIN=true` = anonymous admin (only on a trusted network) |
 | `SESSION_SECRET`       | _unset_          | 64-char hex (32 bytes) anchoring the HMAC that signs session cookies. Unset = a key is generated at startup and sessions drop on restart |
-| `LIBATION_DB_RW`       | _unset_          | Writable path to the same SQLite file. When unset, requeue returns HTTP 503 after authorization. |
+| `LIBATION_DB_RW`       | _unset_          | Writable path to the same SQLite file. With admin enabled, authorized requeue requests return HTTP 503 if this path is unset. |
 | `ALLOW_UNKNOWN_SCHEMA` | _unset_          | When set to `1`/`true`, allow admin writes even when the EF Core migration head isn't in the known-good list shipped in the binary. Logged at WARN with the actual head |
 | `RUST_LOG`             | `info`           | Standard `tracing-subscriber` filter                                                           |
 
