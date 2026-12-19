@@ -8,6 +8,7 @@
 //! keyed on a short sha256 of (source mtime, source size) so the
 //! cache invalidates automatically when Libation re-downloads a book.
 
+use std::ffi::OsStr;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -55,7 +56,7 @@ pub enum CoverError {
 pub fn extract(path: &Path) -> Result<(Vec<u8>, CoverFormat), CoverError> {
     let ext = path
         .extension()
-        .and_then(|s| s.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
