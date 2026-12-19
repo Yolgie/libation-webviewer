@@ -72,6 +72,7 @@ and update [the 1.0 checklist](https://github.com/Yolgie/libation-webviewer/issu
 | Limit mounts, ports and file access to what the viewer needs | [Compose](https://github.com/Yolgie/libation-webviewer/issues/56) · [Private installation](https://github.com/Yolgie/libation-webviewer/issues/65) · [Media selection](https://github.com/Yolgie/libation-webviewer/issues/57) |
 | Exercise real endpoints, the compiled image and browser interactions | [Artwork](https://github.com/Yolgie/libation-webviewer/issues/59) · [Container checks](https://github.com/Yolgie/libation-webviewer/issues/60) · [HTMX](https://github.com/Yolgie/libation-webviewer/issues/61) |
 | Make the build and test setup reproducible | [Rust minimum](https://github.com/Yolgie/libation-webviewer/issues/55) · [Dependencies](https://github.com/Yolgie/libation-webviewer/issues/62) · [Fixtures](https://github.com/Yolgie/libation-webviewer/issues/63) · [Coverage](https://github.com/Yolgie/libation-webviewer/issues/66) |
+| Publish a discoverable project website and improve repository metadata | [GitHub Pages](https://github.com/Yolgie/libation-webviewer/issues/83) · [Search discoverability](https://github.com/Yolgie/libation-webviewer/issues/84) |
 | Verify release artifacts before tags move | [Image promotion](https://github.com/Yolgie/libation-webviewer/issues/54) |
 
 **Exit check.** Demonstrate a private read-only install, recovery from
@@ -97,6 +98,8 @@ from the proposed 85% production line coverage target.
 **Exit check.** Publish separate read and write verdicts per tested setup.
 Keep writes experimental wherever a restore, identity check or real scan
 remains unverified. Keep unknown combinations read-only.
+
+- [Contact Libation maintainers about companion-tool discovery](https://github.com/Yolgie/libation-webviewer/issues/85) once safety and compatibility evidence is available; continue outreach during 0.4 if needed.
 
 ### 0.4 · Make the library usable on everyday devices
 
@@ -124,6 +127,8 @@ behavior with the test conditions.
   environments. Start read-only and collect voluntary, redacted results.
   Invite admins to test requeue separately on isolated, recoverable copies.
   Follow the request through the next scan and verify the resulting file.
+
+- [Recruit beta testers through audiobook and self-hosting communities](https://github.com/Yolgie/libation-webviewer/issues/86) and seek AudiobookHub inclusion, following current community rules and keeping installations private.
 
 **Exit check.** Aim for at least five independent, unaided installs over
 several weeks. Record where people needed help, retest fixes and stop the
@@ -154,3 +159,9 @@ any remaining write limitations explicitly.
 Publish matching images, GitHub release notes, changelog, compatibility
 matrix and recovery instructions. Verify the published digest with a fresh
 installation.
+
+After release verification, [publish the 1.0 launch announcement and request an upstream documentation link](https://github.com/Yolgie/libation-webviewer/issues/87).
+
+### Post-1.0 · Expand discovery when eligible
+
+- [Submit to eligible self-hosting directories and NAS catalogs](https://github.com/Yolgie/libation-webviewer/issues/88). Verify current eligibility and submission rules; this is not a 1.0 release blocker.
