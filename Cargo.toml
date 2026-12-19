@@ -67,6 +67,7 @@ tempfile = "3"
 reqwest = { version = "0.13", features = ["json"], default-features = false, optional = false }
 insta = "1"
 tower = { version = "0.5", features = ["util"] }   # ServiceExt::oneshot for handler tests
+tl = "0.7.8"
 
 [profile.release]
 opt-level = 3

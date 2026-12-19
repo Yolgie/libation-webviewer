@@ -1,7 +1,7 @@
 use askama::Template;
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{header::VARY, HeaderMap, HeaderValue, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
     routing::get,
     Router,
@@ -16,7 +16,7 @@ use crate::view::{AdminContext, BookView};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(library_list))
-        .route("/partial/library", get(library_rows))
+        .route("/partial/library", get(library_results))
 }
 
 async fn library_list(
@@ -40,22 +40,48 @@ async fn library_list(
     }
 }
 
-async fn library_rows(State(state): State<AppState>, Query(q): Query<LibraryQuery>) -> Response {
+async fn library_results(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LibraryQuery>,
+) -> Response {
     match load_filtered(&state.db, &q).await {
         Ok(books) => {
-            let mut resp = render_template(LibraryRowsTemplate { books: &books });
-            // Update the browser address bar so a refresh lands the user
-            // back on the same filtered view.
-            if let Ok(val) = HeaderValue::from_str(&q.url_querystring()) {
-                resp.headers_mut().insert("HX-Push-Url", val);
+            let mut resp = render_template(LibraryResultsTemplate { books: &books });
+            // Enter and Retry can resubmit the current filters. Refresh the
+            // results without adding another Back step for the same query.
+            resp.headers_mut()
+                .append(VARY, HeaderValue::from_static("HX-Current-URL"));
+            let url = q.url_querystring();
+            if current_library_url(&headers).as_deref() != Some(url.as_str()) {
+                if let Ok(val) = HeaderValue::from_str(&url) {
+                    resp.headers_mut().insert("HX-Push-Url", val);
+                }
             }
             resp
         }
         Err(err) => {
             error!(?err, "DB unavailable in partial route");
-            render_template(LibraryRowsTemplate { books: &[] })
+            // HTMX swaps the error into the results section on a 200 response.
+            // Leave the last successful URL intact so the user can retry.
+            render_template(LibraryErrorTemplate)
         }
     }
+}
+
+fn current_library_url(headers: &HeaderMap) -> Option<String> {
+    let uri = headers
+        .get("HX-Current-URL")?
+        .to_str()
+        .ok()?
+        .parse::<Uri>()
+        .ok()?;
+    if uri.path() != "/" {
+        return None;
+    }
+    // Normalize form encoding, parameter order and explicit defaults.
+    let Query(query) = Query::<LibraryQuery>::try_from_uri(&uri).ok()?;
+    Some(query.url_querystring())
 }
 
 async fn load_filtered(pool: &LibraryPool, q: &LibraryQuery) -> Result<Vec<BookView>, DbError> {
@@ -82,10 +108,14 @@ pub struct LibraryTemplate<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "library_rows.html")]
-pub struct LibraryRowsTemplate<'a> {
+#[template(path = "library_results.html")]
+pub struct LibraryResultsTemplate<'a> {
     pub books: &'a [BookView],
 }
+
+#[derive(Template)]
+#[template(path = "library_error.html")]
+struct LibraryErrorTemplate;
 
 #[derive(Template)]
 #[template(path = "error_db.html")]

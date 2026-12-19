@@ -381,50 +381,259 @@ async fn library_sort_length_descending() {
     );
 }
 
-#[tokio::test]
-async fn partial_library_returns_rows_only_no_layout() {
-    let tmp = tempfile::tempdir().unwrap();
-    let resp = request(build_state(tmp.path()), "/partial/library").await;
+async fn response_html(resp: axum::http::Response<Body>) -> String {
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    let html = std::str::from_utf8(&body).unwrap();
-    // Just rows; no doctype, no <html>, no <head>.
-    assert!(!html.contains("<!doctype"));
-    assert!(!html.contains("<html"));
-    assert!(html.contains(r#"<tbody id="library-rows">"#));
-    // Real books should be present.
-    assert!(html.contains("Project Hail Mary"));
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn one<'a, 'html>(dom: &'a tl::VDom<'html>, selector: &str) -> &'a tl::HTMLTag<'html> {
+    let mut matches = dom.query_selector(selector).expect("valid CSS selector");
+    let handle = matches
+        .next()
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    assert!(matches.next().is_none(), "duplicate {selector}");
+    handle.get(dom.parser()).unwrap().as_tag().unwrap()
+}
+
+fn attr(tag: &tl::HTMLTag<'_>, name: &str) -> String {
+    tag.attributes()
+        .get(name)
+        .flatten()
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .as_utf8_str()
+        .into_owned()
+}
+
+fn check_result_section(dom: &tl::VDom<'_>, count: usize) -> Vec<String> {
+    let parser = dom.parser();
+    let results = one(dom, "#library-results");
+    assert_eq!(results.name().as_utf8_str(), "section");
+    let status = one(dom, "#library-count");
+    assert_eq!(attr(status, "role"), "status");
+    assert!(results
+        .query_selector(parser, "#library-count")
+        .unwrap()
+        .next()
+        .is_some());
+    let label = match count {
+        1 => "1 book".to_owned(),
+        n => format!("{n} books"),
+    };
+    assert_eq!(status.inner_text(parser).trim(), label);
+    assert_eq!(results.query_selector(parser, "thead").unwrap().count(), 1);
+    let mut ids = Vec::new();
+    let mut empty_rows = 0;
+    for row in results.query_selector(parser, "tr").unwrap() {
+        let row = row.get(parser).unwrap().as_tag().unwrap();
+        // The cover and title both link to the same book. Count the row once.
+        if let Some(link) = row
+            .query_selector(parser, r#"a[href^="/books/"]"#)
+            .unwrap()
+            .next()
+        {
+            let href = attr(link.get(parser).unwrap().as_tag().unwrap(), "href");
+            ids.push(href.trim_start_matches("/books/").to_owned());
+        } else if row.inner_text(parser).contains("No books match") {
+            empty_rows += 1;
+        }
+    }
+    assert_eq!(ids.len(), count);
+    assert_eq!(empty_rows, usize::from(count == 0));
+    ids
+}
+
+// The URL pushed by a filter request must reproduce the same results on reload.
+async fn check_results(
+    state: &AppState,
+    query: &str,
+    pushed_url: &str,
+    count: usize,
+) -> Vec<String> {
+    let resp = request(state.clone(), &format!("/partial/library{query}")).await;
+    assert_eq!(resp.headers()["HX-Push-Url"], pushed_url);
+    let fragment = response_html(resp).await;
+    let page = response_html(request(state.clone(), pushed_url).await).await;
+
+    let partial = tl::parse(&fragment, Default::default()).unwrap();
+    let full = tl::parse(&page, Default::default()).unwrap();
+    let mut roots = partial
+        .children()
+        .iter()
+        .filter_map(|h| h.get(partial.parser())?.as_tag());
+    assert_eq!(attr(roots.next().unwrap(), "id"), "library-results");
+    assert!(roots.next().is_none());
+    assert_eq!(
+        partial
+            .query_selector("form, [hx-swap-oob]")
+            .unwrap()
+            .count(),
+        0
+    );
+    let ids = check_result_section(&partial, count);
+    assert_eq!(ids, check_result_section(&full, count));
+    ids
 }
 
 #[tokio::test]
-async fn partial_library_sets_hx_push_url_for_active_filters() {
+async fn resubmitting_filters_refreshes_results_without_pushing_duplicate_history() {
     let tmp = tempfile::tempdir().unwrap();
-    let resp = request(
-        build_state(tmp.path()),
-        "/partial/library?q=Project&sort=length",
+    let state = build_state(tmp.path());
+    let changed = Some("/?q=Hail%20Mary");
+    for (current, expected) in [
+        ("https://viewer.test/?q=Hail%20Mary", None),
+        (
+            "https://viewer.test/?status=all&q=Hail+Mary&sort=title",
+            None,
+        ),
+        (
+            "https://viewer.test/?q=Hail%20Mary&status=downloaded",
+            changed,
+        ),
+        ("https://viewer.test/", changed),
+        ("https://viewer.test/books/B08G9RZBTT", changed),
+        ("invalid url", changed),
+    ] {
+        let req = Request::builder()
+            .uri("/partial/library?q=Hail+Mary")
+            .header("HX-Current-URL", current)
+            .body(Body::empty())
+            .unwrap();
+        let resp = routes::router(state.clone()).oneshot(req).await.unwrap();
+        let pushed = resp
+            .headers()
+            .get("HX-Push-Url")
+            .map(|v| v.to_str().unwrap());
+        assert_eq!(pushed, expected, "{current}");
+        assert_eq!(resp.headers()["vary"], "HX-Current-URL");
+        let html = response_html(resp).await;
+        let dom = tl::parse(&html, Default::default()).unwrap();
+        assert_eq!(check_result_section(&dom, 1), ["B08G9RZBTT"]);
+        assert!(one(&dom, "tbody")
+            .inner_text(dom.parser())
+            .contains("Project Hail Mary"));
+    }
+}
+
+#[tokio::test]
+async fn partial_library_returns_complete_results_without_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_state(tmp.path());
+    let initial = check_results(&state, "", "/", 64).await;
+    let reset = check_results(&state, "?q=&sort=title&status=all", "/", 64).await;
+    assert_eq!(initial, reset);
+}
+
+#[tokio::test]
+async fn partial_library_search_returns_count_and_book_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_state(tmp.path());
+    let results = check_results(&state, "?q=Hail+Mary", "/?q=Hail%20Mary", 1).await;
+    assert_eq!(results, ["B08G9RZBTT"]);
+
+    check_results(
+        &state,
+        "?q=Hail+Mary&status=not_downloaded",
+        "/?q=Hail%20Mary&status=not_downloaded",
+        0,
     )
     .await;
-    let hx = resp
-        .headers()
-        .get("HX-Push-Url")
-        .expect("HX-Push-Url header missing")
-        .to_str()
+}
+
+#[tokio::test]
+async fn partial_library_sort_preserves_filtered_books_and_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = build_state(tmp.path());
+    let mut by_title = check_results(
+        &state,
+        "?q=Super+Powereds&status=downloaded",
+        "/?q=Super%20Powereds&status=downloaded",
+        7,
+    )
+    .await;
+    let mut by_length = check_results(
+        &state,
+        "?q=Super+Powereds&sort=length&status=downloaded",
+        "/?q=Super%20Powereds&sort=length&status=downloaded",
+        7,
+    )
+    .await;
+    assert_eq!(by_length[0], "B07D82VXBY"); // Super Powereds: Year 4
+    assert_ne!(by_title, by_length);
+    by_title.sort_unstable();
+    by_length.sort_unstable();
+    assert_eq!(by_title, by_length);
+}
+
+#[tokio::test]
+async fn library_status_filters_partition_the_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("mixed.db");
+    fs::copy(fixture("sample.db"), &path).unwrap();
+    let changed = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE UserDefinedItem SET BookStatus = 0
+             WHERE BookId = (SELECT BookId FROM Books WHERE AudibleProductId = ?1)",
+            ["B08G9RZBTT"],
+        )
         .unwrap();
-    assert!(hx.starts_with("/?"), "unexpected push URL: {hx}");
-    assert!(hx.contains("q=Project"));
-    assert!(hx.contains("sort=length"));
+    assert_eq!(changed, 1);
+    let mut state = build_state(tmp.path());
+    state.db = LibraryPool::open(&path).unwrap();
+    let pending = check_results(
+        &state,
+        "?status=not_downloaded",
+        "/?status=not_downloaded",
+        1,
+    )
+    .await;
+    assert_eq!(pending, ["B08G9RZBTT"]);
+    let downloaded = check_results(&state, "?status=downloaded", "/?status=downloaded", 63).await;
+    assert!(downloaded.iter().all(|id| id != "B08G9RZBTT"));
+}
+
+#[tokio::test]
+async fn library_query_failure_offers_retry_without_pushing_an_empty_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("empty.db");
+    rusqlite::Connection::open(&path).unwrap();
+    let mut state = build_state(tmp.path());
+    state.db = LibraryPool::open(&path).unwrap();
+    let page = response_html(request(state.clone(), "/").await).await;
+    assert!(page.contains("Library data unavailable"));
+
+    let resp = request(state, "/partial/library?q=Hail+Mary").await;
+    assert!(!resp.headers().contains_key("HX-Push-Url"));
+    let html = response_html(resp).await;
+    let dom = tl::parse(&html, Default::default()).unwrap();
+    one(&dom, "section#library-results");
+    one(&dom, "p[role=alert]");
+    one(&dom, "button[form=library-filters]");
+    assert!(dom.get_element_by_id("library-count").is_none());
+    assert!(!html.contains("No books match"));
 }
 
 #[tokio::test]
 async fn library_renders_filter_form() {
     let tmp = tempfile::tempdir().unwrap();
-    let resp = request(build_state(tmp.path()), "/").await;
-    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    let html = std::str::from_utf8(&body).unwrap();
-    assert!(html.contains(r#"hx-get="/partial/library""#));
-    assert!(html.contains(r#"name="q""#));
-    assert!(html.contains(r#"name="sort""#));
-    assert!(html.contains(r#"name="status""#));
+    let html = response_html(request(build_state(tmp.path()), "/").await).await;
+    let dom = tl::parse(&html, Default::default()).unwrap();
+    let config = attr(one(&dom, "meta[name=htmx-config]"), "content");
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(config["refreshOnHistoryMiss"], true);
+    let form = one(&dom, "form#library-filters");
+    assert_eq!(attr(form, "hx-history"), "false");
+    assert_eq!(attr(form, "hx-get"), "/partial/library");
+    assert_eq!(attr(form, "hx-target"), "#library-results");
+    assert_eq!(attr(form, "hx-swap"), "outerHTML");
+    assert_eq!(one(&dom, "h1").inner_text(dom.parser()).trim(), "Library");
+    for selector in ["input[name=q]", "select[name=sort]", "select[name=status]"] {
+        assert_eq!(
+            form.query_selector(dom.parser(), selector).unwrap().count(),
+            1
+        );
+    }
 }
 
 #[tokio::test]
@@ -435,14 +644,11 @@ async fn library_preserves_query_in_filter_form() {
         "/?q=Andy+Weir&sort=length&status=downloaded",
     )
     .await;
-    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    let html = std::str::from_utf8(&body).unwrap();
-    assert!(html.contains(r#"value="Andy Weir""#));
-    // The selected attribute should land on the chosen options.
-    assert!(
-        html.contains(r#"<option value="length"     selected>Length</option>"#)
-            || html.contains(r#"<option value="length" selected>Length</option>"#)
-    );
+    let html = response_html(resp).await;
+    let dom = tl::parse(&html, Default::default()).unwrap();
+    assert_eq!(attr(one(&dom, "input[name=q]"), "value"), "Andy Weir");
+    one(&dom, "option[value=downloaded][selected]");
+    one(&dom, "option[value=length][selected]");
 }
 
 #[tokio::test]
