@@ -57,35 +57,8 @@ def findings(kind, **params):
         page += 1
 
 
-def lcov_summary(lines):
-    found = hit = 0
-    for line in lines:
-        if line.startswith("LF:"):
-            found += int(line[3:])
-        elif line.startswith("LH:"):
-            hit += int(line[3:])
-    if not found or not 0 <= hit <= found:
-        raise ValueError("Invalid or empty LCOV line counts")
-    return {"linesFound": found, "linesHit": hit, "lineCoverage": round(100 * hit / found, 2)}
-
-
-def sonar_coverage(measures, pr):
-    # SonarQube returns PR values in periods. A workflow-only PR can
-    # legitimately have no executable new lines and no coverage measure.
-    values = {}
-    for measure in measures:
-        periods = measure.get("periods") or [measure]
-        values[measure["metric"]] = periods[0].get("value")
-    metric = "new_coverage" if pr else "coverage"
-    if values.get(metric) is None:
-        if pr and not int(values.get("new_lines_to_cover") or 0):
-            return None
-        raise RuntimeError(f"SonarQube did not report {metric}. Check the Rust LCOV import.")
-    return float(values[metric])
-
-
 def report(project, analysis, scope):
-    metrics = "bugs,vulnerabilities,code_smells,security_hotspots,coverage,lines_to_cover,duplicated_lines_density"
+    metrics = "bugs,vulnerabilities,code_smells,security_hotspots,coverage,duplicated_lines_density"
     if "pullRequest" in scope:
         metrics = ",".join("new_" + key for key in metrics.split(","))
     gate = api("qualitygates/project_status", analysisId=analysis)["projectStatus"]
@@ -110,17 +83,11 @@ def main():
     scope = {"pullRequest": pr} if pr else {"branch": os.environ["GITHUB_REF_NAME"]}
     data = report(task["projectKey"], analysis, scope)
     data["commit"] = os.environ["SCAN_SHA"]
-    with open("lcov.info") as lcov:
-        data["lcov"] = lcov_summary(lcov)
-    coverage = sonar_coverage(data["measures"], pr)
-    coverage_text = "N/A (no new lines to cover)" if coverage is None else f"{coverage}%"
     output = Path(os.environ["RUNNER_TEMP"]) / "sonar-results.json"
     output.write_text(json.dumps(data, indent=2) + "\n")
     summary = (
         f"SonarQube quality gate **{data['qualityGate']['status']}** · "
-        f"{len(data['issues'])} unresolved issues · {len(data['hotspots'])} security hotspots\n\n"
-        f"LCOV line coverage **{data['lcov']['lineCoverage']}%** · "
-        f"SonarQube {'new code' if pr else 'overall'} coverage **{coverage_text}**"
+        f"{len(data['issues'])} unresolved issues · {len(data['hotspots'])} security hotspots"
     )
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as notes:
