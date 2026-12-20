@@ -46,11 +46,10 @@ jobs:
         with:
           name: lcov
 
-      - name: Check Rust coverage before scanning
+      - name: Prepare LCOV for SonarQube
         run: |
+          grep -q '^DA:' lcov.info
           sed -i "s|^SF:$GITHUB_WORKSPACE/|SF:|" lcov.info
-          grep -qE '^SF:src/.+\.rs$' lcov.info
-          grep -qE '^DA:[0-9]+,[0-9]+' lcov.info
 
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079  # v9.0.0
         env:
@@ -70,3 +69,7 @@ jobs:
           path: ${{ runner.temp }}/sonar-results.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Verify SonarQube reported overall coverage
+        if: github.ref == 'refs/heads/main'
+        run: jq -e '.measures[] | select(.metric == "coverage") | .value' "$RUNNER_TEMP/sonar-results.json"

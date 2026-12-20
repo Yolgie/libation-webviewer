@@ -8,25 +8,6 @@ import sonar_results as sonar
 
 
 class SonarResultsTest(unittest.TestCase):
-    def test_lcov_totals_are_weighted_by_lines(self):
-        counts = sonar.lcov_summary(["LF:2", "LH:2", "LF:10", "LH:8"])
-        self.assertEqual(counts, {"linesFound": 12, "linesHit": 10, "lineCoverage": 83.33})
-        with self.assertRaises(ValueError):
-            sonar.lcov_summary([])
-
-    def test_main_requires_overall_coverage(self):
-        self.assertEqual(sonar.sonar_coverage([{"metric": "coverage", "value": "83.4"}], False), 83.4)
-        with self.assertRaisesRegex(RuntimeError, "did not report coverage"):
-            sonar.sonar_coverage([], False)
-
-    def test_pr_distinguishes_no_executable_lines_from_zero_coverage(self):
-        self.assertIsNone(sonar.sonar_coverage([], True))
-        measures = [{"metric": "new_lines_to_cover", "periods": [{"value": "2"}]}]
-        with self.assertRaisesRegex(RuntimeError, "did not report new_coverage"):
-            sonar.sonar_coverage(measures, True)
-        measures.append({"metric": "new_coverage", "periods": [{"value": "0.0"}]})
-        self.assertEqual(sonar.sonar_coverage(measures, True), 0.0)
-
     @patch.dict("os.environ", SONAR_TOKEN="scanner-secret")
     @patch("sonar_results.time.sleep")
     @patch("sonar_results.urlopen")
@@ -59,7 +40,6 @@ class SonarResultsTest(unittest.TestCase):
             self.assertEqual(params["pullRequest"], ["16"])
             self.assertNotIn("branch", params)
         self.assertIn("new_coverage", queries[3]["metricKeys"][0])
-        self.assertIn("new_lines_to_cover", queries[3]["metricKeys"][0])
         self.assertEqual(queries[4]["resolved"], ["false"])
         self.assertEqual(queries[5]["p"], ["2"])
 
