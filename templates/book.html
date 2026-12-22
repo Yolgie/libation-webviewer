@@ -1,6 +1,12 @@
 {% extends "_layout.html" %}
 
+{% block head %}
+{% if admin.show_requeue_button() %}<script src="/static/requeue.js" defer></script>{% endif %}
+{% endblock %}
+
 {% block title %}{{ detail.view.title }} &middot; libation-webviewer{% endblock %}
+
+{% block compatibility %}{% include "schema_status.html" %}{% endblock %}
 
 {% block body %}
 <nav><a href="/">&larr; library</a></nav>
@@ -43,18 +49,15 @@
         <form class="requeue-form"
               hx-post="/books/{{ detail.view.asin }}/requeue"
               hx-target="#requeue-status"
+              hx-disabled-elt="find button"
               hx-swap="innerHTML">
+            <input type="hidden" name="book_id" value="{{ detail.view.book_id }}">
             <button type="submit">Re-queue for download</button>
-            <span class="muted">flips <code>BookStatus</code> to 0 so Libation re-downloads on its next scan</span>
+            <span class="muted">Requests a fresh download on Libation’s next scan.</span>
         </form>
-        <div id="requeue-status"></div>
+        <div id="requeue-status" role="status" aria-live="polite" aria-atomic="true"></div>
         {% endif %}
-        {% if admin.show_schema_warning() %}
-        <p class="badge schema-warn">
-            Admin writes disabled (schema head not in the known-good list).
-            Set <code>ALLOW_UNKNOWN_SCHEMA=1</code> on the container to override.
-        </p>
-        {% endif %}
+        {% include "requeue_warning.html" %}
 
         <h2>
             Files

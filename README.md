@@ -101,9 +101,71 @@ This stops future requests. It does not undo a status change already made.
 
 | HTTP response | What to check |
 | --- | --- |
-| 404 Not Found | With admin disabled, the requeue route is absent. If admin is enabled, verify that the ASIN exists in the library. |
+| 404 Not Found | With admin disabled, the requeue route is absent. If admin is enabled, refresh the library and check that the book is still active in Libation. |
 | 401 Unauthorized | The viewer requires a password. Sign in again and check that the browser sends the session cookie over HTTPS. |
-| 503 Service Unavailable | Admin is enabled and authorization passed. Check the schema warning first, then verify that `LIBATION_DB_RW` is set. |
+| 409 Conflict | Refresh the library and reopen the book. Its ASIN may now identify a different book, or the page may predate a viewer upgrade. If the problem persists, check for duplicate records, mismatched mounts or unexpected triggers. No change was committed. |
+| 500 Internal Server Error | A database operation or other internal step failed. Check the viewer logs before retrying. |
+| 503 Service Unavailable | Check the schema warning and viewer logs for an unknown or missing migration. Verify the read mount, required columns and `LIBATION_DB_RW`. |
+
+The form sends the book ID shown on the page along with the ASIN in the
+URL. Direct clients must send that `book_id` as a URL-encoded form field.
+A missing, invalid or mismatched ID returns 409. Reopen any book pages
+left open across this viewer upgrade before requeuing.
+
+### Requeue after a Libation upgrade
+
+The library and book pages show the viewer version, the library's latest
+migration ID and whether the viewer recognizes that schema for requeue.
+The footer refreshes on each full page load. The migration history records
+the Entity Framework version in `ProductVersion`. To find the installed
+Libation release, check Libation itself.
+
+A recognized schema alone does not grant write access. If requeue is
+unavailable, the page explains why. If a request fails, look for a message
+beside the button before retrying.
+
+The viewer checks the read-only database at startup. Each requeue also
+checks the current migration and book identity on the writable connection
+inside the update transaction. An upgrade while the viewer is running can
+therefore block requeue immediately. Browsing continues if the library
+remains readable. The footer tells you which action to take.
+
+- **Schema recognized now** means the startup check failed earlier.
+  Restart the viewer container to run that check again.
+- **Unrecognized for requeue** means the current viewer image does not
+  recognize this migration. Pull a compatible viewer image and recreate
+  the viewer container. Restarting the existing image keeps the same code.
+- **Compatibility unknown** means the viewer could not read a migration
+  ID. Check the database mount and migration history before restarting.
+
+`ALLOW_UNKNOWN_SCHEMA=1` accepts an unrecognized migration ID at your own
+risk. It cannot bypass unreadable or empty migration history, mismatched
+files or book IDs, ambiguous ASINs, broken read queries, status-table triggers
+or unexpected change counts. It applies to future unknown IDs too. Verify
+compatibility on an isolated copy before enabling it.
+
+### Readiness and safe restores
+
+`/healthz` checks the library and book queries, including an empty library.
+It returns 503 when required tables or columns are missing or the read
+file has changed. It does not scan every row. An unfamiliar migration,
+missing migration history or an invalid writable mount alone leaves a
+readable library healthy. When a page fails, check the recovery instructions
+and the server logs. A failed search keeps the current URL and offers Retry.
+
+On Unix, the viewer verifies the database file and parent directory by
+device and inode, plus the filename. Mount the whole directory twice so
+SQLite sees the same journals. In WAL mode, keep the `-wal` and `-shm` files
+accessible. The viewer briefly pauses database reads during requeue and
+asks SQLite to keep those files when the writer closes. Separate copies and hard links in other
+directories cannot be used for requeue. On platforms without these identity
+checks, leave the viewer read-only. Keep unverified storage read-only.
+
+**Stop Libation and the viewer before restoring.** Use a consistent,
+verified SQLite backup. Verify both mounts before restarting. A detected
+replacement or loss of the read file disables database requests until the
+viewer restarts. A live file swap can still race with commit, and overwriting
+the same file in place may be undetectable.
 
 ## Deployment topology
 
@@ -173,7 +235,7 @@ the same effective behaviour as the original in-memory session map.
 | `ADMIN_PASSWORD`       | _unset_          | Plain-text password. Empty + `ENABLE_ADMIN=true` = anonymous admin (only on a trusted network) |
 | `SESSION_SECRET`       | _unset_          | 64-char hex (32 bytes) anchoring the HMAC that signs session cookies. Unset = a key is generated at startup and sessions drop on restart |
 | `LIBATION_DB_RW`       | _unset_          | Writable path to the same SQLite file. With admin enabled, authorized requeue requests return HTTP 503 if this path is unset. |
-| `ALLOW_UNKNOWN_SCHEMA` | _unset_          | When set to `1`/`true`, allow admin writes even when the EF Core migration head isn't in the known-good list shipped in the binary. Logged at WARN with the actual head |
+| `ALLOW_UNKNOWN_SCHEMA` | _unset_          | Set to `1` or `true` to accept an unrecognized migration ID. See [upgrade guidance](#requeue-after-a-libation-upgrade) for limits. |
 | `RUST_LOG`             | `info`           | Standard `tracing-subscriber` filter                                                           |
 
 ## Development

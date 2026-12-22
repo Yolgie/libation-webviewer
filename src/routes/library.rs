@@ -8,7 +8,7 @@ use axum::{
 };
 use tracing::error;
 
-use crate::db::{self, DbError, LibraryPool};
+use crate::db;
 use crate::query::{apply, LibraryQuery};
 use crate::state::AppState;
 use crate::view::{AdminContext, BookView};
@@ -24,18 +24,16 @@ async fn library_list(
     headers: HeaderMap,
     Query(q): Query<LibraryQuery>,
 ) -> Response {
-    let admin = AdminContext::from_state(&state, &headers);
-    match load_filtered(&state.db, &q).await {
+    let (admin, result) = AdminContext::load(&state, &headers, db::list_books).await;
+    match result {
         Ok(books) => render_template(LibraryTemplate {
-            books: &books,
+            books: &apply(books, &q),
             q: &q,
             admin,
         }),
         Err(err) => {
             error!(?err, "DB unavailable; serving degraded library page");
-            render_template(ErrorDbTemplate {
-                reason: err.to_string(),
-            })
+            unavailable(admin)
         }
     }
 }
@@ -45,9 +43,12 @@ async fn library_results(
     headers: HeaderMap,
     Query(q): Query<LibraryQuery>,
 ) -> Response {
-    match load_filtered(&state.db, &q).await {
+    let (admin, result) = AdminContext::load(&state, &headers, db::list_books).await;
+    match result {
         Ok(books) => {
-            let mut resp = render_template(LibraryResultsTemplate { books: &books });
+            let mut resp = render_template(LibraryResultsTemplate {
+                books: &apply(books, &q),
+            });
             // Enter and Retry can resubmit the current filters. Refresh the
             // results without adding another Back step for the same query.
             resp.headers_mut()
@@ -64,7 +65,7 @@ async fn library_results(
             error!(?err, "DB unavailable in partial route");
             // HTMX swaps the error into the results section on a 200 response.
             // Leave the last successful URL intact so the user can retry.
-            render_template(LibraryErrorTemplate)
+            render_template(LibraryErrorTemplate { admin })
         }
     }
 }
@@ -84,9 +85,12 @@ fn current_library_url(headers: &HeaderMap) -> Option<String> {
     Some(query.url_querystring())
 }
 
-async fn load_filtered(pool: &LibraryPool, q: &LibraryQuery) -> Result<Vec<BookView>, DbError> {
-    let books = pool.ro(db::list_books).await?;
-    Ok(apply(books, q))
+pub(super) fn unavailable(admin: AdminContext) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        render_template(ErrorDbTemplate { admin }),
+    )
+        .into_response()
 }
 
 fn render_template<T: Template>(t: T) -> Response {
@@ -115,12 +119,14 @@ pub struct LibraryResultsTemplate<'a> {
 
 #[derive(Template)]
 #[template(path = "library_error.html")]
-struct LibraryErrorTemplate;
+struct LibraryErrorTemplate {
+    admin: AdminContext,
+}
 
 #[derive(Template)]
 #[template(path = "error_db.html")]
-pub struct ErrorDbTemplate {
-    pub reason: String,
+struct ErrorDbTemplate {
+    admin: AdminContext,
 }
 
 /// Status-label helper exposed to templates as `self::status_label(...)`.

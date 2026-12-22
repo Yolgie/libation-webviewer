@@ -1,0 +1,8 @@
+{% match admin.warning %}
+{% when Some with (reason) %}
+<p class="badge schema-warn">Requeue unavailable. {{ reason }}</p>
+{% when None %}
+{% if admin.override_active %}
+<p class="badge schema-warn">This library schema is unrecognized. <code>ALLOW_UNKNOWN_SCHEMA</code> is enabled. Requeue compatibility has not been verified.</p>
+{% endif %}
+{% endmatch %}

@@ -2,8 +2,10 @@
 
 {% block title %}Data unavailable &middot; libation-webviewer{% endblock %}
 
+{% block compatibility %}{% include "schema_status.html" %}{% endblock %}
+
 {% block body %}
 <h1>Library data unavailable</h1>
-<p>The viewer is running, but Libation's database could not be read.</p>
-<pre>{{ reason }}</pre>
+<p role="alert">The viewer could not load this page from the Libation database.</p>
+<a href="/">Retry library</a>
 {% endblock %}

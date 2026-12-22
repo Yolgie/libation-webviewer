@@ -229,25 +229,19 @@ request and disk pressure has not been an issue.
 | POST   | `/admin/login`                | Verifies password, sets a session cookie                   |
 | POST   | `/admin/logout`               | Clears the session cookie                                  |
 | POST   | `/books/{asin}/requeue`       | Admin-only. Sets `BookStatus = 0` via the RW handle        |
-| GET    | `/healthz`                    | Reads one row from the RO handle; 200 OK                   |
+| GET    | `/healthz`                    | Probe library and detail queries on the RO handle. Return 200 or 503.                   |
 | GET    | `/static/*`                   | Bundled CSS / HTMX / favicon (embedded via `rust-embed`)   |
 
-All write routes:
-
-- Require a valid admin session cookie.
-- Return 403 if `ADMIN_PASSWORD` is set but session is missing/invalid.
-- Are no-ops with 503 if `ADMIN_PASSWORD` is unset *and*
-  `LIBATION_DB_RW` env is also unset. (i.e. fully read-only deployment.)
-- Are gated even further by a config flag `ENABLE_ADMIN=true` so an
-  operator can disable the entire admin surface in a hardened deployment.
+The requeue route is mounted only with `ENABLE_ADMIN=true`. If a password
+is configured, a missing or invalid session returns 401. A disabled startup
+write gate or missing `LIBATION_DB_RW` returns 503.
 
 ## Admin-mode mechanics
 
 Two SQLite handles, both held by the app:
 
-- **RO handle** (always open):
-  `OpenFlags::SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI`,
-  URI: `file:/data/libation-config/LibationContext.db?immutable=0&mode=ro`,
+- **RO pool** (opened on demand):
+  `OpenFlags::SQLITE_OPEN_READ_ONLY` with a literal filesystem path,
   `busy_timeout = 5000`, WAL-aware.
 - **RW handle** (lazy, opened per write batch, dropped after):
   `OpenFlags::SQLITE_OPEN_READ_WRITE`,
@@ -255,29 +249,53 @@ Two SQLite handles, both held by the app:
   `busy_timeout = 5000`, statement-prepared cache disabled (write batches
   are tiny and infrequent).
 
-Write transaction body (the only DML the viewer ever issues):
+### Requeue transaction
 
-```sql
-BEGIN IMMEDIATE;
-UPDATE UserDefinedItem SET BookStatus = 0 WHERE BookId = ?1;
-COMMIT;
-```
+At startup, check the latest `__EFMigrationsHistory.MigrationId` in the
+read-only library. Keep the operator's `ALLOW_UNKNOWN_SCHEMA` setting
+separate from the result. A successful startup check cannot authorize a
+new migration after an upgrade.
 
-No optimistic concurrency check in v1. In normal operation Libation
-runs on a schedule (typically once nightly) while the viewer is used
-interactively during the day, so the write windows don't overlap.
-The handler logs `changes()` so a `0` (no row matched, e.g. ASIN out
-of sync) shows up clearly. A v2 enhancement could detect that
-Libation is currently scanning and pause writes until it finishes —
-explicitly out of v1.
+Read each page and its current migration in the same SQLite snapshot.
+Keep the migration and recovery guidance on failed pages. Check the
+configured write mount using filesystem metadata only. This snapshot is
+advisory. It never opens a writable connection or replaces the transaction
+check below.
 
-Schema-drift guard: on startup the app runs a fixed check query
-(`SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId
-DESC LIMIT 1`) and compares to a baked-in list of known-good migration
-IDs. If the latest is unknown, the app logs a WARN and disables the
-write path until an operator sets `ALLOW_UNKNOWN_SCHEMA=1`. Read-only
-endpoints remain available so the viewer never goes fully dark on a
-Libation bump.
+For two mounts of a WAL database, SQLite can reuse a read-only shared
+memory mapping across connections in the same process. A requeue waits for
+active viewer reads, drops idle handles and holds off new reads until the
+writer closes. The original file identity stays pinned across this refresh.
+The writer requests `SQLITE_FCNTL_PERSIST_WAL` so a subsequent read-only
+connection can use the sidecar files even if the viewer was the last client.
+
+1. Include the displayed book's ID in the hidden `book_id` form field.
+   Resolve the requested ASIN through the read-only pool. Require a unique
+   match with the submitted ID and an active `LibraryBooks` entry. Return
+   404 for a missing or deleted book and 409 for an ambiguous ASIN or a
+   missing, invalid or mismatched ID.
+2. Check both paths against the original read library, including the
+   directory and filename for journal safety. On Unix verify device,
+   inode and SQLite's moved-file flag. Reject unverified writers. A
+   replaced read file invalidates the pool until restart. Open the writer
+   and check its identity again under `BEGIN IMMEDIATE`. This reserves
+   the SQLite writer until commit or rollback. Recheck the latest migration
+   inside this transaction. At both checks, an unrecognized ID requires
+   explicit opt-in. Empty history and query failures always block writes.
+3. Probe the browsing queries and reject triggers on the status table.
+   Require the ASIN to match exactly one writable `Books` row with the
+   same `BookId` as the form and read-side result. Recheck that the
+   corresponding `LibraryBooks` row exists and `IsDeleted = 0`.
+4. Execute `UPDATE UserDefinedItem SET BookStatus = 0 WHERE BookId = ?1`
+   with that ID. Require one direct change and a total change delta of
+   one. Verify identity before commit. Return success after commit.
+   Wrong mounts and row conflicts return 409. A stale pool, failed
+   browsing probe or refused migration ID returns 503. Database errors return 500 with
+   details confined to server logs.
+
+After an upgrade, check the mounts and use a viewer compatible with the new
+migration. Restart the viewer to refresh its startup check. The write guard
+does not disable browsing of a readable library.
 
 Auth gate (deliberately simple — low-sensitivity, easy setup):
 
@@ -351,7 +369,7 @@ has a defined fallback; none escalates to a 5xx on read paths.
 
 | Failure                                              | Fallback                                                                                                  |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Libation DB unreadable at startup                    | `/healthz` returns 503; root page shows a static "data unavailable" message with the underlying error.    |
+| Libation DB unavailable | A missing database at startup prevents pool creation (#50). At runtime, failed read probes return 503 on `/healthz`. Failed pages show safe guidance and log details.    |
 | DB row present, no folder/file on disk               | Book renders in the list with a "missing files" badge; cover falls through to placeholder; download → 404 |
 | Folder present on disk, no matching DB row           | Surfaced in an "orphaned files" view (linkable but off the main list); ASIN parsed from the folder name.  |
 | Folder name has no `[ASIN]` token                    | Folder skipped; INFO log entry with the path so the operator can rename it.                               |
@@ -361,7 +379,7 @@ has a defined fallback; none escalates to a 5xx on read paths.
 | `metadata.json` present but unparseable              | Same as missing; WARN log with the line/column.                                                           |
 | Multiple audio files in one folder (split chapters)  | First (alpha-sorted) is the cover source; all files exposed under `/books/<asin>/files`.                  |
 | Mixed format inside one folder (.m4b + .mp3)         | First (alpha-sorted) drives format detection; all files still downloadable.                               |
-| Disk cache write fails (out of space, ro filesystem) | Pipeline still returns the freshly decoded bytes; cache write failure logged at WARN. (`/healthz` only verifies DB reachability; cache state is not surfaced there.) |
+| Disk cache write fails (out of space, ro filesystem) | Pipeline still returns the freshly decoded bytes; cache write failure logged at WARN. (`/healthz` checks library queries and omits cache state.) |
 | Unknown enum value (`BookStatus`/`Role`/etc.)        | Rendered as `Unknown(N)`; WARN log; book otherwise functional.                                            |
 | `__EFMigrationsHistory` head unknown                 | Admin write path disabled with a banner; reads continue.                                                  |
 

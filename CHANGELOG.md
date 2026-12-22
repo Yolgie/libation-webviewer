@@ -22,6 +22,25 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
   The Docker quick start now binds to loopback, uses a dedicated read-only
   database directory and explains supplementary group access for shared libraries.
 
+### Fixed (admin requeue, #48)
+
+- Requeue now validates the current migration and the requested book on
+  the writable database in the same transaction as the update. A mismatched
+  book or an unexpected number of status rows leaves the library unchanged.
+  `ALLOW_UNKNOWN_SCHEMA` accepts only unrecognized migration IDs. Missing
+  or unreadable migration history blocks writes even with the override.
+- Requeue now requires the form's `book_id` to match an active book.
+  Reopen old pages after upgrading. A reassigned ASIN returns 409 and a
+  removed book returns 404, leaving all download statuses unchanged.
+- Library and book pages show the schema migration ID and requeue
+  compatibility at page load. The book page hides unavailable actions and
+  displays requeue failures beside the button, including after an upgrade.
+- Verify both mounts identify the original library and journal location.
+  Reject unverified status triggers and indirect changes. A detected file
+  replacement requires a viewer restart.
+- Report broken library queries through `/healthz` and show recovery
+  advice on failed pages and searches. Keep SQLite errors in server logs.
+
 ### Fixed (live file scan, #16)
 
 - **New Libation downloads are visible without a container restart.**

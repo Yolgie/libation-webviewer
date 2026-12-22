@@ -11,6 +11,9 @@
 <body>
 {% block body %}
 {% endblock %}
-<footer>libation-webviewer</footer>
+<footer>
+    libation-webviewer {{ crate::view::VIEWER_VERSION }}
+    {% block compatibility %}{% endblock %}
+</footer>
 </body>
 </html>

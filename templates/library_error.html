@@ -1,4 +1,7 @@
 <section id="library-results">
-    <p role="alert">Library data unavailable. Try again.</p>
+    <p class="library-unavailable" role="alert">Library data unavailable.
+        {% match admin.migration %}{% when Some with (id) %}Libation library schema <code>{{ id }}</code>.{% when None %}{% endmatch %}
+        {% match admin.schema_guidance %}{% when Some with (action) %}{{ action }}{% when None %}{% endmatch %}
+    </p>
     <button type="submit" form="library-filters">Retry</button>
 </section>

@@ -1,8 +1,8 @@
 <div class="requeue-result">
 {% match error %}
 {% when Some with (msg) %}
-<p class="badge requeue-error">{{ msg }}</p>
+<p class="badge requeue-error">Requeue failed. {{ msg }}</p>
 {% when None %}
-<p class="requeue-ok">Queued <code>{{ asin }}</code> for re-download. Libation will pick it up on its next scan.</p>
+<p class="requeue-ok">Queued <code>{{ asin }}</code> for re-download. Check Libation after its next scan.</p>
 {% endmatch %}
 </div>
