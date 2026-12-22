@@ -7,6 +7,8 @@
 
 {% block title %}Library &middot; libation-webviewer{% endblock %}
 
+{% block compatibility %}{% include "schema_status.html" %}{% endblock %}
+
 {% block body %}
 {% if admin.show_login_link() %}
 <nav class="admin-nav"><a href="/admin/login">Admin login</a></nav>
@@ -18,13 +20,7 @@
     </form>
 </nav>
 {% endif %}
-{% if admin.show_schema_warning() %}
-<p class="badge schema-warn">
-    Admin writes are disabled: the DB's schema head is not in the
-    known-good list shipped with this build. Set
-    <code>ALLOW_UNKNOWN_SCHEMA=1</code> on the container to override.
-</p>
-{% endif %}
+{% include "requeue_warning.html" %}
 
 <h1>Library</h1>
 

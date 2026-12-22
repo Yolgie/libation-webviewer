@@ -5,6 +5,7 @@
 //! `static_assets`) are scoped `pub(crate)`.
 
 pub mod auth;
+pub mod compatibility;
 pub mod cover;
 pub mod db;
 pub mod error;

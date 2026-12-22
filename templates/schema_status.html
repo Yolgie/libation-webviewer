@@ -1,0 +1,13 @@
+<span class="library-schema">
+    &middot; Libation library schema at page load
+    {% match admin.migration %}
+    {% when Some with (id) %}<code>{{ id }}</code>
+    {% when None %}unavailable
+    {% endmatch %}
+    &middot; {{ admin.schema_label }}
+</span>
+{% match admin.schema_guidance %}
+{% when Some with (action) %}
+<p class="badge schema-guidance">{{ action }}</p>
+{% when None %}
+{% endmatch %}

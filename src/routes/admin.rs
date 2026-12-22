@@ -1,6 +1,6 @@
 use askama::Template;
 use axum::{
-    extract::{Form, Path, State},
+    extract::{rejection::FormRejection, Form, Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -10,7 +10,8 @@ use serde::Deserialize;
 use tracing::{error, info, warn};
 
 use crate::auth;
-use crate::db;
+use crate::compatibility::{configured_writer, Issue};
+use crate::db::{self, RequeueError};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -84,48 +85,75 @@ struct RequeueResultTemplate<'a> {
     error: Option<&'a str>,
 }
 
+#[derive(Deserialize)]
+struct RequeueForm {
+    book_id: i64,
+}
+
+fn stale_book(asin: &str) -> Response {
+    error_response(
+        StatusCode::CONFLICT,
+        asin,
+        "This page no longer identifies the same book. Refresh the library and reopen the book before requeuing.",
+    )
+}
+
+fn missing_book(asin: &str) -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        asin,
+        "This book is no longer in the library. Refresh the library and select the book again.",
+    )
+}
+
 async fn requeue(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(asin): Path<String>,
+    form: Result<Form<RequeueForm>, FormRejection>,
 ) -> Response {
     if !state.auth.is_authenticated(&headers) {
-        return error_response(StatusCode::UNAUTHORIZED, &asin, "Login required.");
-    }
-    if !state.admin_writes_allowed {
         return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::UNAUTHORIZED,
             &asin,
-            "Admin writes disabled (schema head not in the known-good list).",
+            "Your admin session is missing or expired. Sign in again, then reopen this book.",
         );
     }
-    let Some(db_rw_path) = &state.db_path_rw else {
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &asin,
-            "No writable DB configured (LIBATION_DB_RW unset).",
-        );
-    };
+    let db_rw_path =
+        match configured_writer(state.admin_writes_allowed, state.db_path_rw.as_deref()) {
+            Ok(path) => path.to_owned(),
+            Err(issue) => return refused(&asin, issue, None),
+        };
 
-    // Resolve ASIN -> BookId via the read-only pool.
-    let book_id = {
+    // The form ID is a precondition, never the source of authority for a write.
+    let Ok(Form(RequeueForm { book_id })) = form else {
+        return stale_book(&asin);
+    };
+    {
         let asin_for_query = asin.clone();
         match state
             .db
             .ro(move |conn| db::book_id_for_asin(conn, &asin_for_query))
             .await
         {
-            Ok(Some(id)) => id,
-            Ok(None) => {
+            Ok(Some(id)) if id == book_id => {}
+            Ok(Some(_)) => return stale_book(&asin),
+            Ok(None) => return missing_book(&asin),
+            Err(db::DbError::Identity(err)) => return refused(&asin, Issue::Identity(err), None),
+            Err(db::DbError::Db(rusqlite::Error::QueryReturnedMoreThanOneRow)) => {
                 return error_response(
-                    StatusCode::NOT_FOUND,
+                    StatusCode::CONFLICT,
                     &asin,
-                    "No book with that ASIN in the library.",
+                    "Multiple books share this ASIN. Check the library before requeuing.",
                 );
             }
             Err(err) => {
                 error!(?err, "DB read failed during requeue");
-                return error_response(StatusCode::INTERNAL_SERVER_ERROR, &asin, "DB read failed.");
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &asin,
+                    "The viewer could not look up this book in the library. Check the database mount and viewer logs.",
+                );
             }
         }
     };
@@ -133,48 +161,65 @@ async fn requeue(
     // Open + write the RW handle on the blocking pool. RW connections
     // are not pooled (PLAN.md "Admin-mode mechanics"); we open one,
     // run the single UPDATE, and drop it.
-    let rw_path = db_rw_path.clone();
-    let rows = tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-        let mut lib_rw = db::Library::open_rw(&rw_path)?;
-        lib_rw.requeue_book(book_id)
+    let target = asin.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        state
+            .db
+            .requeue_book(&db_rw_path, &target, book_id, state.allow_unknown_schema)
     })
     .await;
 
-    match rows {
+    match result {
+        Ok(Ok(())) => {
+            info!(%asin, %book_id, "requeue: BookStatus reset to 0");
+            requeue_response(StatusCode::OK, &asin, None)
+        }
+        Ok(Err(RequeueError::Identity(err))) => refused(&asin, Issue::Identity(err), None),
+        Ok(Err(RequeueError::Refused(issue, head))) => refused(&asin, issue, head.as_deref()),
+        Ok(Err(RequeueError::TargetMissing)) => missing_book(&asin),
+        Ok(Err(RequeueError::TargetMismatch)) => stale_book(&asin),
+        Ok(Err(RequeueError::RowCount(count))) => {
+            warn!(%book_id, count, "requeue rolled back: unexpected status row count");
+            let message = if count == 0 {
+                "This book has no download status in the writable library. Check the book in Libation."
+            } else {
+                "This book has multiple download status records. Check the library for duplicates before retrying."
+            };
+            error_response(StatusCode::CONFLICT, &asin, message)
+        }
+        Ok(Err(RequeueError::Db(err))) => {
+            error!(?err, "requeue transaction failed");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &asin,
+                "The viewer could not update the writable library. Check write permissions on the database and its directory, then check the viewer logs.",
+            )
+        }
         Err(join_err) => {
-            error!(?join_err, "requeue blocking task panicked");
+            error!(?join_err, "requeue blocking task failed");
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &asin,
-                "Write failed (see server logs).",
+                "The viewer could not confirm the update. Check the book status and viewer logs before retrying.",
             )
-        }
-        Ok(Err(err)) => {
-            error!(?err, "requeue UPDATE failed");
-            error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &asin,
-                "Write failed (see server logs).",
-            )
-        }
-        Ok(Ok(0)) => {
-            warn!(
-                asin = %asin, %book_id,
-                "requeue: UPDATE matched no row (no UserDefinedItem entry for this book)"
-            );
-            render(RequeueResultTemplate {
-                asin: &asin,
-                error: Some("No UserDefinedItem row matched - nothing to update."),
-            })
-        }
-        Ok(Ok(rows)) => {
-            info!(asin = %asin, %book_id, %rows, "requeue: BookStatus reset to 0");
-            render(RequeueResultTemplate {
-                asin: &asin,
-                error: None,
-            })
         }
     }
+}
+
+fn refused(asin: &str, issue: Issue, head: Option<&str>) -> Response {
+    warn!(?issue, ?head, "requeue refused");
+    let status = match issue {
+        Issue::Identity(db::IdentityError::WrongMount) | Issue::SideEffects => StatusCode::CONFLICT,
+        Issue::HistoryError => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    if let (Issue::UnknownMigration, Some(id)) = (issue, head) {
+        return error_response(status, asin, &format!(
+            "No changes were made. This viewer does not recognize the writable library schema ({id}). Check that both database mounts point to the same library. {}",
+            issue.guidance()
+        ));
+    }
+    error_response(status, asin, issue.guidance())
 }
 
 fn render<T: Template>(t: T) -> Response {
@@ -188,12 +233,16 @@ fn render<T: Template>(t: T) -> Response {
 }
 
 fn error_response(status: StatusCode, asin: &str, msg: &str) -> Response {
-    let tpl = RequeueResultTemplate {
-        asin,
-        error: Some(msg),
-    };
+    requeue_response(status, asin, Some(msg))
+}
+
+fn requeue_response(status: StatusCode, asin: &str, error: Option<&str>) -> Response {
+    let tpl = RequeueResultTemplate { asin, error };
     match tpl.render() {
-        Ok(html) => (status, Html(html)).into_response(),
-        Err(_) => (status, msg.to_string()).into_response(),
+        Ok(html) => (status, [("x-requeue-result", "fragment")], Html(html)).into_response(),
+        Err(err) => {
+            error!(?err, "requeue template render failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }

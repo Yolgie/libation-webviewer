@@ -1,30 +1,111 @@
 use axum::http::HeaderMap;
 use serde::Serialize;
 
+use crate::compatibility::{configured_writer, Issue, Schema};
+use crate::db;
 use crate::state::AppState;
 
-/// View-side rollup of "what should the page show about admin mode?".
-/// Built per-request from `AppState` + the request headers.
-#[derive(Debug, Clone, Copy)]
+pub const VIEWER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Page-load snapshot of the read-only library. The writable connection
+/// still has to verify its own schema and book inside the transaction.
+#[derive(Debug)]
 pub struct AdminContext {
-    pub enabled: bool,
-    pub logged_in: bool,
-    pub writes_allowed: bool,
-    pub requires_password: bool,
+    enabled: bool,
+    logged_in: bool,
+    requires_password: bool,
+    pub migration: Option<String>,
+    pub schema_label: &'static str,
+    pub schema_guidance: Option<&'static str>,
+    pub warning: Option<&'static str>,
+    pub override_active: bool,
 }
 
 impl AdminContext {
-    pub fn from_state(state: &AppState, headers: &HeaderMap) -> Self {
-        Self {
-            enabled: state.enable_admin,
-            logged_in: state.auth.is_authenticated(headers),
-            writes_allowed: state.admin_writes_allowed,
+    /// Keep the migration and content in the same SQLite snapshot, even
+    /// when a content query fails partway through assembling the page.
+    pub(crate) async fn load<T, F>(
+        state: &AppState,
+        headers: &HeaderMap,
+        read: F,
+    ) -> (Self, Result<T, db::DbError>)
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let logged_in = state.auth.is_authenticated(headers);
+        let pool = state.db.clone();
+        let writer = configured_writer(state.admin_writes_allowed, state.db_path_rw.as_deref())
+            .map(std::path::Path::to_owned);
+        let enabled = state.enable_admin;
+        let observed = state
+            .db
+            .ro(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let schema = Schema::inspect(&tx);
+                let blocked = if enabled {
+                    writer
+                        .and_then(|path| pool.check_mount(&path).map_err(Issue::Identity))
+                        .and_then(|_| schema.check_layout(&tx))
+                        .err()
+                } else {
+                    None
+                };
+                Ok((schema, blocked, read(&tx)))
+            })
+            .await;
+
+        let (schema, blocked, result) = match observed {
+            Ok((schema, blocked, result)) => (schema, blocked, result.map_err(db::DbError::Db)),
+            Err(err) => {
+                let issue = match &err {
+                    db::DbError::Identity(e) => Issue::Identity(*e),
+                    _ => Issue::ReadFailure,
+                };
+                (Schema::Unreadable, Some(issue), Err(err))
+            }
+        };
+        let blocked = blocked.filter(|issue| *issue != Issue::NoWriter || logged_in);
+        let warning = schema.page_issue(blocked, state.allow_unknown_schema);
+        // Keep upgrade advice visible even if the operator allows writes.
+        let advice = if result.is_err() {
+            Some(match blocked {
+                Some(issue @ Issue::Identity(db::IdentityError::Replaced)) => issue,
+                _ => schema.read_failure(),
+            })
+        } else {
+            schema.page_issue(blocked.filter(|issue| *issue != Issue::NoWriter), false)
+        };
+        let context = Self {
+            enabled,
+            logged_in,
             requires_password: state.auth.requires_password(),
-        }
+            migration: schema.migration().map(str::to_owned),
+            schema_label: if result.is_err() {
+                "Browsing unavailable"
+            } else if advice == Some(Issue::ReadFailure) {
+                "Browsing partially unavailable"
+            } else if advice == Some(Issue::Startup) {
+                "Schema recognized now"
+            } else {
+                schema.label()
+            },
+            schema_guidance: advice.map(Issue::guidance),
+            warning: if enabled {
+                warning.map(Issue::guidance)
+            } else {
+                None
+            },
+            override_active: enabled
+                && result.is_ok()
+                && warning.is_none()
+                && matches!(schema, Schema::Unrecognized(_)),
+        };
+        (context, result)
     }
 
     pub fn show_requeue_button(&self) -> bool {
-        self.enabled && self.logged_in && self.writes_allowed
+        self.enabled && self.logged_in && self.warning.is_none()
     }
 
     pub fn show_login_link(&self) -> bool {
@@ -33,13 +114,6 @@ impl AdminContext {
 
     pub fn show_logout_link(&self) -> bool {
         self.enabled && self.requires_password && self.logged_in
-    }
-
-    /// Show the "schema unknown, admin writes disabled" banner when
-    /// admin mode is on but the schema-drift guard refused to allow
-    /// writes.
-    pub fn show_schema_warning(&self) -> bool {
-        self.enabled && !self.writes_allowed
     }
 }
 

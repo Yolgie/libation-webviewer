@@ -15,10 +15,17 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {
-    match state.db.ro(db::ping).await {
+    match state
+        .db
+        .ro(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            db::ping(&tx)
+        })
+        .await
+    {
         Ok(()) => (StatusCode::OK, "ok").into_response(),
         Err(err) => {
-            error!(?err, "healthz: DB unreachable");
+            error!(?err, "healthz: library read probe failed");
             (StatusCode::SERVICE_UNAVAILABLE, "db unavailable").into_response()
         }
     }

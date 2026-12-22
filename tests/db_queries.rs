@@ -115,7 +115,7 @@ fn get_book_by_asin_supplements_empty_for_book_without_any() {
 
 #[test]
 fn check_schema_known_on_sample_db() {
-    let (status, head) = open().check_schema();
+    let (status, head) = open().check_schema().unwrap();
     assert_eq!(status, SchemaStatus::Known);
     assert_eq!(head.as_deref(), Some("20260427201829_ReAddCategoryName2"));
 }
@@ -138,13 +138,13 @@ fn check_schema_unknown_for_fabricated_migration_head() {
         .unwrap();
     }
     let lib = Library::open_ro(&db_path).unwrap();
-    let (status, head) = lib.check_schema();
+    let (status, head) = lib.check_schema().unwrap();
     assert_eq!(status, SchemaStatus::Unknown);
     assert_eq!(head.as_deref(), Some("99999999999999_NotARealMigration"));
 }
 
 #[test]
-fn check_schema_unknown_when_migrations_table_missing() {
+fn check_schema_reports_error_when_migrations_table_missing() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("empty.db");
     {
@@ -153,9 +153,7 @@ fn check_schema_unknown_when_migrations_table_missing() {
             .unwrap();
     }
     let lib = Library::open_ro(&db_path).unwrap();
-    let (status, head) = lib.check_schema();
-    assert_eq!(status, SchemaStatus::Unknown);
-    assert_eq!(head, None);
+    assert!(lib.check_schema().is_err());
 }
 
 #[test]
@@ -177,4 +175,14 @@ fn get_book_by_asin_returns_series_when_present() {
         "expected Fred series, got {:?}",
         detail.series,
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn literal_database_path_with_uri_characters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("books%20?#notes.db");
+    std::fs::copy(fixture_path(), &path).unwrap();
+    let library = Library::open_ro(&path).unwrap();
+    assert_eq!(library.list_books().unwrap().len(), 64);
 }
