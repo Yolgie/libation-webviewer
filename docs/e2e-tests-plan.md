@@ -89,11 +89,17 @@ verify the browser-side outcome:
    receives the success fragment (the template returns just a
    success/error message; `hx-swap="innerHTML"` on `#requeue-status`
    is the only thing that updates). Then verify the DB row shows
-   `BookStatus = 0`. The current HTMX flow does not disable the
-   button or re-render the detail row in place — if we want either,
-   that's an app change (e.g. `hx-swap-oob` on a `data-book-status`
-   span, or `hx-disable-this` on the form) and the test should be
-   widened in the same slice.
+   `BookStatus = 0`. Check that the button is disabled while the
+   request is in flight. Open another book and advance the migration
+   in the temporary database before clicking requeue. Confirm HTTP 503,
+   a visible upgrade message with the migration ID and unchanged statuses.
+   Reload and verify the footer shows an unrecognized schema and the
+   requeue button is hidden. Also check a missing writable mount, an
+   expired session and an unexpected proxy response.
+   With a detail page open, reassign its ASIN to a different book and
+   submit the original form. Expect 409 and a prompt to refresh. Repeat
+   with the selected book marked deleted and expect 404. Verify that
+   both requests leave all status rows unchanged.
 
 Each test boots the same `routes::router(state)` we already use in
 handler tests, against a fixture DB and a tempdir books root, on a

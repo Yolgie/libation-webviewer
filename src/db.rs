@@ -4,22 +4,24 @@
 //! connections — and execute under `tokio::task::spawn_blocking` so
 //! rusqlite's synchronous calls never stall an async runtime thread.
 //! The single write path (the admin requeue) opens a separate RW
-//! connection on demand, runs one `UPDATE`, and drops it; pooling RW
-//! would serialise badly with Libation's own writer. A schema-drift
-//! guard compares the latest `__EFMigrationsHistory` head against
-//! `KNOWN_GOOD_MIGRATIONS` and fails admin writes closed when the
-//! head is unknown — flipped on by `ALLOW_UNKNOWN_SCHEMA=1`. The list
+//! connection on demand. One transaction verifies the current migration
+//! and the ASIN/BookId pair before updating exactly one row. The list
 //! query (`LIST_BOOKS_SQL`) assembles the library view in one pass;
 //! per-book detail (`get_book_by_asin`) loads contributors, series,
 //! and supplements around the core row.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+mod identity;
+pub use identity::IdentityError;
+use identity::LibraryIdentity;
+
+use std::path::Path;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior};
 
+use crate::compatibility::{Issue, Schema};
 use crate::html::decode_entities;
 use crate::view::{BookDetail, BookView, SeriesEntry};
 
@@ -38,11 +40,31 @@ pub enum SchemaStatus {
     Unknown,
 }
 
+#[derive(thiserror::Error, Debug)]
+pub enum RequeueError {
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error("requeue refused: {0:?}, migration {1:?}")]
+    Refused(Issue, Option<String>),
+    #[error("book is no longer in the library")]
+    TargetMissing,
+    #[error("ASIN does not uniquely identify the expected book")]
+    TargetMismatch,
+    #[error("expected one status row, updated {0}")]
+    RowCount(usize),
+    #[error(transparent)]
+    Db(#[from] rusqlite::Error),
+}
+
 /// Unified error for the DB layer — covers pool-acquisition failures,
 /// rusqlite errors, and blocking-task panics. Slice 4c (`AppError`)
 /// will convert this into an HTTP response.
 #[derive(thiserror::Error, Debug)]
 pub enum DbError {
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error("cannot inspect library file: {0}")]
+    File(#[from] std::io::Error),
     #[error("connection pool error: {0}")]
     Pool(#[from] r2d2::Error),
     #[error(transparent)]
@@ -138,38 +160,87 @@ pub struct LibraryPool {
 
 #[derive(Debug)]
 struct PoolInner {
-    ro: r2d2::Pool<SqliteConnectionManager>,
-    db_path: PathBuf,
+    ro: RwLock<r2d2::Pool<SqliteConnectionManager>>,
+    identity: LibraryIdentity,
 }
 
 impl LibraryPool {
-    /// Build a read-only pool against Libation's SQLite DB. The DB is
-    /// opened with `mode=ro` and a 5s busy timeout so we never wedge
-    /// Libation's own writer.
+    /// Pass a literal filesystem path. A URI would interpret ?, # and %
+    /// in filenames and could open a different database.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
-        let db_path = path.as_ref().to_path_buf();
-        let path_str = db_path.to_string_lossy().into_owned();
-        let uri = format!("file:{}?mode=ro", path_str);
-        let manager = SqliteConnectionManager::file(uri)
-            .with_flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
-            .with_init(|c| c.busy_timeout(BUSY_TIMEOUT));
-        // Small pool: the viewer's read traffic is dominated by
-        // filesystem scans, not DB throughput; four connections is
-        // plenty for parallel HTMX swaps.
-        let ro = r2d2::Pool::builder()
-            .max_size(4)
-            .build(manager)
-            .map_err(DbError::Pool)?;
+        let path = std::path::absolute(path)?;
+        let identity = LibraryIdentity::capture(path.clone())?;
+        let ro = Self::readers(&path);
+        identity.verify_read(Some(&*ro.get()?))?;
         Ok(Self {
-            inner: Arc::new(PoolInner { ro, db_path }),
+            inner: Arc::new(PoolInner {
+                ro: RwLock::new(ro),
+                identity,
+            }),
         })
     }
 
-    /// The DB path the pool was opened against. Used at startup for
-    /// the schema check (which is synchronous and happens before the
-    /// runtime is up to speed) and surfaced for log lines.
+    fn readers(path: &Path) -> r2d2::Pool<SqliteConnectionManager> {
+        let manager = SqliteConnectionManager::file(path)
+            .with_flags(OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_init(|c| c.busy_timeout(BUSY_TIMEOUT));
+        // Open lazily so refreshing the pool cannot open a reader while
+        // the writer holds the exclusive guard.
+        r2d2::Pool::builder()
+            .max_size(4)
+            .min_idle(Some(0))
+            // The pool's SELECT 1 can repeatedly discard handles on a
+            // broken mount. ro() checks identity and reports query errors.
+            .test_on_check_out(false)
+            .build_unchecked(manager)
+    }
+
     pub fn db_path(&self) -> &Path {
-        &self.inner.db_path
+        self.inner.identity.path()
+    }
+
+    /// Metadata only. Rendering a page must never open the writable file.
+    pub(crate) fn check_mount(&self, path: &Path) -> Result<(), IdentityError> {
+        self.inner.identity.verify_write(path, None)
+    }
+
+    /// The write path is always anchored to this pool's original library.
+    /// Call on the blocking worker after resolving the ASIN on the pool.
+    pub(crate) fn requeue_book(
+        &self,
+        path: &Path,
+        asin: &str,
+        expected_id: i64,
+        allow_unknown_schema: bool,
+    ) -> Result<(), RequeueError> {
+        let identity = &self.inner.identity;
+        // SQLite on Unix shares one WAL index mapping per inode in this
+        // process. A mapping opened through the read-only mount prevents
+        // a writer on the second mount from acquiring a writable index.
+        // Drain active queries, drop idle handles and keep new readers out
+        // until the writer closes. Never recapture the original identity.
+        let mut readers = self
+            .inner
+            .ro
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        identity.verify_write(path, None)?;
+        *readers = Self::readers(identity.path());
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        identity.verify_write(path, Some(&conn))?;
+        // If this is the last WAL client, keep the sidecars needed by
+        // readers on the read-only mount. This does not enable WAL.
+        conn.file_control(
+            rusqlite::DEFAULT_NAME,
+            rusqlite::FileControl::PersistWal(&mut 1),
+        )?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        identity.verify_write(path, Some(&tx))?;
+        update_book(&tx, asin, expected_id, allow_unknown_schema)?;
+        identity.verify_write(path, Some(&tx))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Run a synchronous closure against a pooled read-only connection
@@ -182,19 +253,20 @@ impl LibraryPool {
     {
         let pool = self.inner.clone();
         tokio::task::spawn_blocking(move || -> Result<R, DbError> {
-            let conn = pool.ro.get()?;
-            Ok(f(&conn)?)
+            let readers = pool.ro.read().unwrap_or_else(PoisonError::into_inner);
+            pool.identity.verify_read(None)?;
+            let conn = readers.get()?;
+            pool.identity.verify_read(Some(&conn))?;
+            let result = f(&conn);
+            pool.identity.verify_read(Some(&conn))?;
+            Ok(result?)
         })
         .await
         .map_err(|e| DbError::Join(e.to_string()))?
     }
 }
 
-/// Thin wrapper around an owned `Connection`. Kept for code paths that
-/// want a one-shot handle (startup schema check, admin RW path,
-/// unit/integration tests). All query methods delegate to the free
-/// functions below so the pool and the wrapper share a single SQL
-/// surface.
+/// One-shot read-only connection for startup checks and tests.
 pub struct Library {
     conn: Connection,
 }
@@ -202,21 +274,7 @@ pub struct Library {
 impl Library {
     /// Open Libation's SQLite DB read-only with a 5s busy timeout.
     pub fn open_ro(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
-        let path_str = path.as_ref().to_string_lossy();
-        let uri = format!("file:{}?mode=ro", path_str);
-        let conn = Connection::open_with_flags(
-            &uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Self { conn })
-    }
-
-    /// Open Libation's SQLite DB read-write. Used only inside the admin
-    /// requeue path. Held briefly: each `requeue_book` call opens,
-    /// commits, and drops the handle.
-    pub fn open_rw(path: impl AsRef<Path>) -> rusqlite::Result<Self> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self { conn })
     }
@@ -229,15 +287,7 @@ impl Library {
         book_id_for_asin(&self.conn, asin)
     }
 
-    pub fn requeue_book(&mut self, book_id: i64) -> rusqlite::Result<usize> {
-        requeue_book(&mut self.conn, book_id)
-    }
-
-    pub fn latest_migration(&self) -> Option<String> {
-        latest_migration(&self.conn)
-    }
-
-    pub fn check_schema(&self) -> (SchemaStatus, Option<String>) {
+    pub fn check_schema(&self) -> rusqlite::Result<(SchemaStatus, Option<String>)> {
         check_schema(&self.conn)
     }
 
@@ -252,57 +302,105 @@ impl Library {
 
 // ---- Free query functions (the single SQL surface). --------------------
 
-/// Issue the cheapest possible round-trip to confirm the DB is
-/// readable. Used by `/healthz`.
+/// Check the actual browsing projections without scanning or sorting
+/// the library. Stepping each statement lets SQLite detect schema changes
+/// even on a pooled connection with cached statements. Empty is healthy.
 pub fn ping(conn: &Connection) -> rusqlite::Result<()> {
-    conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-        .map(|_| ())
+    for sql in [
+        LIST_BOOKS_SQL,
+        GET_BOOK_SQL,
+        CONTRIBUTORS_SQL,
+        SERIES_SQL,
+        SUPPLEMENTS_SQL,
+    ] {
+        let mut stmt = conn.prepare_cached(&format!("{sql} LIMIT 0"))?;
+        stmt.raw_query().next()?;
+    }
+    conn.query_row("SELECT BookId FROM Books LIMIT 1", [], |_| Ok(()))
+        .optional()?;
+    Ok(())
 }
 
-/// Look up an ASIN's BookId without loading the full BookDetail.
+/// Require active library membership for writes. Keep deleted matches
+/// in the result set so query_one still rejects an ambiguous ASIN.
 pub fn book_id_for_asin(conn: &Connection, asin: &str) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT BookId FROM Books WHERE AudibleProductId = ?1",
+    conn.query_one(
+        "SELECT CASE WHEN lb.IsDeleted = 0 THEN b.BookId END
+         FROM Books b LEFT JOIN LibraryBooks lb ON lb.BookId = b.BookId
+         WHERE b.AudibleProductId = ?1",
         params![asin],
-        |r| r.get::<_, i64>(0),
+        |r| r.get::<_, Option<i64>>(0),
     )
     .optional()
+    .map(Option::flatten)
 }
 
-/// The admin write. Sets `BookStatus = 0` so Libation re-downloads
-/// the book on its next scan. Returns the number of rows changed
-/// (0 = no UserDefinedItem row for that BookId).
-pub fn requeue_book(conn: &mut Connection, book_id: i64) -> rusqlite::Result<usize> {
-    let tx = conn.transaction()?;
+pub(crate) fn has_status_triggers(conn: &Connection) -> rusqlite::Result<bool> {
+    // SQLite's direct change count excludes trigger effects. No trigger
+    // on this table has been validated for the supported Libation schema.
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger'
+         AND tbl_name='UserDefinedItem' COLLATE NOCASE)",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Any error drops the enclosing transaction without committing.
+fn update_book(
+    tx: &rusqlite::Transaction<'_>,
+    asin: &str,
+    expected_id: i64,
+    allow_unknown_schema: bool,
+) -> Result<(), RequeueError> {
+    let schema = Schema::inspect(tx);
+    schema
+        .check(allow_unknown_schema)
+        .and_then(|_| schema.check_layout(tx))
+        .map_err(|why| RequeueError::Refused(why, schema.migration().map(str::to_owned)))?;
+    if let Schema::Unrecognized(head) = schema {
+        tracing::warn!(migration = %head, "ALLOW_UNKNOWN_SCHEMA permits unrecognized writable schema");
+    }
+
+    match book_id_for_asin(tx, asin) {
+        Ok(Some(id)) if id == expected_id => {}
+        Ok(None) => return Err(RequeueError::TargetMissing),
+        Ok(Some(_)) | Err(rusqlite::Error::QueryReturnedMoreThanOneRow) => {
+            return Err(RequeueError::TargetMismatch);
+        }
+        Err(err) => return Err(err.into()),
+    }
+
+    let before = tx.total_changes();
     let changed = tx.execute(
         "UPDATE UserDefinedItem SET BookStatus = 0 WHERE BookId = ?1",
-        params![book_id],
+        params![expected_id],
     )?;
-    tx.commit()?;
-    Ok(changed)
+    if changed != 1 {
+        return Err(RequeueError::RowCount(changed));
+    }
+    if tx.total_changes().checked_sub(before) != Some(1) {
+        return Err(RequeueError::Refused(Issue::SideEffects, None));
+    }
+    Ok(())
 }
 
-/// The latest `MigrationId` in `__EFMigrationsHistory`, or `None`
-/// if the table is missing or empty.
-pub fn latest_migration(conn: &Connection) -> Option<String> {
-    conn.query_row(
-        "SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId DESC LIMIT 1",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
-}
-
-/// Report whether the DB's schema head is one the viewer has been
-/// tested against. Returns the head id alongside the verdict so the
-/// caller can log it.
-pub fn check_schema(conn: &Connection) -> (SchemaStatus, Option<String>) {
-    let head = latest_migration(conn);
+/// An empty history has no head. A failed query must remain an error even
+/// when the operator explicitly accepts unrecognized migration IDs.
+pub fn check_schema(conn: &Connection) -> rusqlite::Result<(SchemaStatus, Option<String>)> {
+    let head = conn
+        .query_row(
+            "SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .filter(|id| !id.trim().is_empty());
     let status = match &head {
         Some(id) if KNOWN_GOOD_MIGRATIONS.contains(&id.as_str()) => SchemaStatus::Known,
         _ => SchemaStatus::Unknown,
     };
-    (status, head)
+    Ok((status, head))
 }
 
 /// List every undeleted book with its authors and narrators.
@@ -447,5 +545,169 @@ fn split_and_decode(opt: Option<String>) -> Vec<String> {
         None => Vec::new(),
         Some(s) if s.is_empty() => Vec::new(),
         Some(s) => s.split("|||").map(decode_entities).collect(),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    const ASIN: &str = "B08G9RZBTT";
+
+    #[tokio::test]
+    async fn wal_requeue_releases_old_readers_and_preserves_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let external = Connection::open(&db).unwrap();
+        external
+            .execute_batch("PRAGMA journal_mode=WAL; UPDATE Books SET Title = 'Live title'")
+            .unwrap();
+        let pool = LibraryPool::open(&db).unwrap();
+        let detail = |conn: &Connection| get_book_by_asin(conn, ASIN);
+        let before = pool.ro(detail).await.unwrap().unwrap().view;
+        assert_eq!(before.title, "Live title");
+        drop(external);
+        assert!(pool.inner.ro.read().unwrap().state().idle_connections > 0);
+        pool.requeue_book(&db, ASIN, before.book_id, false).unwrap();
+        assert_eq!(pool.inner.ro.read().unwrap().state().connections, 0);
+        for name in ["library.db-wal", "library.db-shm"] {
+            assert!(dir.path().join(name).is_file());
+        }
+        let after = pool.ro(detail).await.unwrap().unwrap().view;
+        assert_eq!(after.book_status, 0);
+        assert_eq!(after.title, before.title);
+    }
+
+    #[tokio::test]
+    async fn same_library_asin_changes_between_lookup_and_write_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let pool = LibraryPool::open(&db).unwrap();
+        let expected = pool
+            .ro(|conn| book_id_for_asin(conn, ASIN))
+            .await
+            .unwrap()
+            .unwrap();
+        let external = Connection::open(&db).unwrap();
+        let other = book_id_for_asin(&external, "B07L8CWQVG").unwrap().unwrap();
+
+        // Simulate an import after the handler has resolved the original
+        // book. The ASIN becomes ambiguous, then moves.
+        for (id, asin) in [(other, ASIN), (expected, "OLD")] {
+            external
+                .execute(
+                    "UPDATE Books SET AudibleProductId = ?1 WHERE BookId = ?2",
+                    params![asin, id],
+                )
+                .unwrap();
+            assert!(matches!(
+                pool.requeue_book(&db, ASIN, expected, true),
+                Err(RequeueError::TargetMismatch)
+            ));
+            assert!(list_books(&external)
+                .unwrap()
+                .iter()
+                .all(|book| book.book_status == 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_between_lookup_and_write_is_rechecked_in_the_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let pool = LibraryPool::open(&db).unwrap();
+        let id = pool
+            .ro(|conn| book_id_for_asin(conn, ASIN))
+            .await
+            .unwrap()
+            .unwrap();
+        let external = Connection::open(&db).unwrap();
+        for sql in [
+            "UPDATE LibraryBooks SET IsDeleted = 1 WHERE BookId = ?1",
+            "DELETE FROM LibraryBooks WHERE BookId = ?1",
+            "UPDATE Books SET AudibleProductId = 'GONE' WHERE BookId = ?1",
+        ] {
+            external.execute(sql, [id]).unwrap();
+            assert!(matches!(
+                pool.requeue_book(&db, ASIN, id, true),
+                Err(RequeueError::TargetMissing)
+            ));
+            let status: i64 = external
+                .query_one(
+                    "SELECT BookStatus FROM UserDefinedItem WHERE BookId = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_between_lookup_and_write_invalidates_the_whole_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        let old = dir.path().join("old.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let pool = LibraryPool::open(&db).unwrap();
+        let id = pool
+            .ro(|c| book_id_for_asin(c, ASIN))
+            .await
+            .unwrap()
+            .unwrap();
+        let writer = pool.clone();
+
+        // Pause at the same boundary as the handler, without relying on timing.
+        std::fs::rename(&db, &old).unwrap();
+        std::fs::copy(&old, &db).unwrap();
+        assert!(matches!(
+            writer.requeue_book(&db, ASIN, id, true),
+            Err(RequeueError::Identity(IdentityError::Replaced))
+        ));
+        for path in [&db, &old] {
+            let lib = Library::open_ro(path).unwrap();
+            assert_eq!(
+                lib.get_book_by_asin(ASIN)
+                    .unwrap()
+                    .unwrap()
+                    .view
+                    .book_status,
+                1
+            );
+        }
+        std::fs::rename(&old, &db).unwrap();
+        assert!(matches!(pool.ro(ping).await, Err(DbError::Identity(_))));
+    }
+
+    #[test]
+    fn unexpected_indirect_changes_and_statement_errors_roll_back() {
+        // Connection-local triggers exercise the second line of defense
+        // independently of the guard against persistent library triggers.
+        for action in [
+            "UPDATE UserDefinedItem SET BookStatus=0 WHERE BookId != new.BookId",
+            "SELECT RAISE(FAIL, 'after update')",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("library.db");
+            std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+            let mut conn = Connection::open(db).unwrap();
+            let id = book_id_for_asin(&conn, ASIN).unwrap().unwrap();
+            conn.execute_batch(&format!("CREATE TEMP TRIGGER side_effect AFTER UPDATE ON UserDefinedItem BEGIN {action}; END;")).unwrap();
+            let tx = conn.transaction().unwrap();
+            let err = update_book(&tx, ASIN, id, false).unwrap_err();
+            if action.starts_with("UPDATE") {
+                assert!(matches!(err, RequeueError::Refused(Issue::SideEffects, _)));
+            } else {
+                assert!(matches!(err, RequeueError::Db(_)));
+            }
+            drop(tx);
+            assert!(list_books(&conn)
+                .unwrap()
+                .iter()
+                .all(|book| book.book_status == 1));
+        }
     }
 }

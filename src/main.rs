@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use libation_webviewer::{
     auth::{self, AuthBackend},
-    db::{self, SchemaStatus},
-    routes,
+    compatibility::Schema,
+    db, routes,
     state::AppState,
 };
 use tracing::{info, warn};
@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into();
 
     if !db_path.exists() {
-        warn!(path = %db_path.display(), "LIBATION_DB does not point to an existing file; serving degraded UI");
+        warn!(path = %db_path.display(), "LIBATION_DB does not point to an existing file");
     }
     if !books_dir.exists() {
         warn!(path = %books_dir.display(), "LIBATION_BOOKS does not exist; covers will be placeholders");
@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    let admin_writes_allowed = compute_admin_writes_allowed(&db_path);
+    let allow_unknown_schema = env_truthy("ALLOW_UNKNOWN_SCHEMA");
 
     if enable_admin {
         match (admin_password.as_ref(), db_path_rw.as_ref()) {
@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ENABLE_ADMIN=true with ADMIN_PASSWORD set; LIBATION_DB_RW is unset so admin writes will return 503"
             ),
             (Some(_), Some(p)) => {
-                info!(path = %p.display(), "ENABLE_ADMIN=true; admin writes available via the RW DB handle")
+                info!(path = %p.display(), "ENABLE_ADMIN=true; writable DB path configured")
             }
         }
     } else {
@@ -78,12 +78,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
+    let admin_writes_allowed = compute_admin_writes_allowed(&db, allow_unknown_schema).await;
     let state = AppState {
         db,
         db_path_rw,
         books_dir,
         cache_dir,
         admin_writes_allowed,
+        allow_unknown_schema,
         enable_admin,
         auth,
     };
@@ -138,41 +140,77 @@ fn build_auth(password: Option<String>) -> AuthBackend {
     }
 }
 
-/// Decide whether the admin write path should be available, given the
-/// DB's schema head and the `ALLOW_UNKNOWN_SCHEMA` env override.
-fn compute_admin_writes_allowed(db_path: &Path) -> bool {
-    let override_set = env_truthy("ALLOW_UNKNOWN_SCHEMA");
+/// Startup gate for the UI and handler. The writable database is checked
+/// independently on each request, even if this database is recognized.
+async fn compute_admin_writes_allowed(pool: &db::LibraryPool, allow_unknown: bool) -> bool {
+    let schema = match pool.ro(|conn| Ok(Schema::inspect(conn))).await {
+        Ok(schema) => schema,
+        Err(err) => {
+            warn!(?err, "startup schema check failed");
+            return false;
+        }
+    };
+    let allowed = schema.check(allow_unknown).is_ok();
+    if !allowed || matches!(schema, Schema::Unrecognized(_)) {
+        warn!(?schema, allow_unknown, allowed, "startup schema check");
+    } else {
+        info!(?schema, "startup schema recognized");
+    }
+    allowed
+}
 
-    let check = db::Library::open_ro(db_path).map(|lib| lib.check_schema());
-    match (override_set, check) {
-        (true, Ok((status, head))) => {
-            warn!(
-                ?status, migration = ?head,
-                "ALLOW_UNKNOWN_SCHEMA set; admin writes enabled regardless of schema check"
-            );
-            true
-        }
-        (true, Err(err)) => {
-            warn!(
-                ?err,
-                "ALLOW_UNKNOWN_SCHEMA set but schema check failed; admin writes enabled anyway"
-            );
-            true
-        }
-        (false, Ok((SchemaStatus::Known, head))) => {
-            info!(migration = ?head, "schema head recognised; admin writes allowed");
-            true
-        }
-        (false, Ok((SchemaStatus::Unknown, head))) => {
-            warn!(
-                migration = ?head,
-                "schema head not in the known-good list; admin writes disabled (set ALLOW_UNKNOWN_SCHEMA=1 to override)"
-            );
-            false
-        }
-        (false, Err(err)) => {
-            warn!(?err, "schema check failed; admin writes disabled");
-            false
-        }
+#[cfg(test)]
+mod tests {
+    use super::compute_admin_writes_allowed;
+    use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn startup_requires_explicit_override_after_a_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let pool = super::db::LibraryPool::open(&db).unwrap();
+        assert!(compute_admin_writes_allowed(&pool, false).await);
+
+        Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO __EFMigrationsHistory VALUES ('99999999999999_NewMigration', '9.0.0')",
+                [],
+            )
+            .unwrap();
+        assert!(!compute_admin_writes_allowed(&pool, false).await);
+        assert!(compute_admin_writes_allowed(&pool, true).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_refuses_a_directory_or_a_database_replaced_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::db::LibraryPool::open(dir.path()).is_err());
+        let db = dir.path().join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let pool = super::db::LibraryPool::open(&db).unwrap();
+        std::fs::rename(&db, dir.path().join("old.db")).unwrap();
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        assert!(!compute_admin_writes_allowed(&pool, true).await);
+    }
+
+    #[tokio::test]
+    async fn startup_override_requires_a_readable_nonblank_migration_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        assert!(super::db::LibraryPool::open(&db).is_err());
+        assert!(!db.exists(), "startup must not create a missing library");
+
+        let conn = Connection::open(&db).unwrap();
+        let pool = super::db::LibraryPool::open(&db).unwrap();
+        assert!(!compute_admin_writes_allowed(&pool, true).await);
+        conn.execute("CREATE TABLE __EFMigrationsHistory (MigrationId TEXT)", [])
+            .unwrap();
+        assert!(!compute_admin_writes_allowed(&pool, true).await);
+        conn.execute("INSERT INTO __EFMigrationsHistory VALUES ('   ')", [])
+            .unwrap();
+        assert!(!compute_admin_writes_allowed(&pool, true).await);
     }
 }

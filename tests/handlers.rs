@@ -39,6 +39,7 @@ fn build_state(root: &Path) -> AppState {
         books_dir,
         cache_dir,
         admin_writes_allowed: true,
+        allow_unknown_schema: false,
         enable_admin: false,
         auth: Arc::new(AuthBackend::new(None)),
     }
@@ -600,8 +601,12 @@ async fn library_query_failure_offers_retry_without_pushing_an_empty_result() {
     rusqlite::Connection::open(&path).unwrap();
     let mut state = build_state(tmp.path());
     state.db = LibraryPool::open(&path).unwrap();
-    let page = response_html(request(state.clone(), "/").await).await;
-    assert!(page.contains("Library data unavailable"));
+    assert_eq!(
+        request(state.clone(), "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let page = unavailable_page(&state, "/").await;
+    assert!(page.contains("Check the database mount"));
 
     let resp = request(state, "/partial/library?q=Hail+Mary").await;
     assert!(!resp.headers().contains_key("HX-Push-Url"));
@@ -659,4 +664,113 @@ async fn pages_include_htmx_and_stylesheet() {
     let html = std::str::from_utf8(&body).unwrap();
     assert!(html.contains(r#"href="/static/style.css""#));
     assert!(html.contains(r#"src="/static/htmx.min.js""#));
+}
+
+async fn unavailable_page(state: &AppState, uri: &str) -> String {
+    let resp = request(state.clone(), uri).await;
+    assert!(!resp.headers().contains_key("HX-Push-Url"));
+    let expected = if uri.starts_with("/partial/") {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    assert_eq!(resp.status(), expected, "{uri}");
+    let html = String::from_utf8(
+        to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("Library data unavailable"));
+    for internal_detail in [
+        "SELECT ",
+        "LengthInMinutes",
+        "no such",
+        "SQLite",
+        "DB error",
+        state.db.db_path().to_str().unwrap(),
+    ] {
+        assert!(
+            !html.contains(internal_detail),
+            "{uri} exposed an internal database detail"
+        );
+    }
+    html
+}
+
+#[tokio::test]
+async fn broken_upgrade_keeps_recovery_advice_and_reports_unready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("library.db");
+    fs::copy(fixture("sample.db"), &path).unwrap();
+    let mut state = build_state(tmp.path());
+    state.db = LibraryPool::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO __EFMigrationsHistory VALUES ('99999999999999_NewMigration','9.0.0')",
+    )
+    .unwrap();
+    assert_eq!(
+        request(state.clone(), "/healthz").await.status(),
+        StatusCode::OK
+    );
+    conn.execute_batch("ALTER TABLE Books RENAME COLUMN LengthInMinutes TO Duration")
+        .unwrap();
+    for uri in ["/", "/books/B08G9RZBTT", "/partial/library"] {
+        let html = unavailable_page(&state, uri).await;
+        assert!(html.contains("99999999999999_NewMigration"));
+        assert!(html.contains("Upgrade the viewer"));
+        assert!(html.contains("recreate the viewer container"));
+    }
+    assert_eq!(
+        request(state, "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn readiness_checks_detail_columns_even_for_empty_libraries_without_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("library.db");
+    fs::copy(fixture("sample.db"), &path).unwrap();
+    let mut state = build_state(tmp.path());
+    state.db = LibraryPool::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys=OFF; DELETE FROM Books; DROP TABLE __EFMigrationsHistory",
+    )
+    .unwrap();
+    assert_eq!(
+        request(state.clone(), "/healthz").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(request(state.clone(), "/").await.status(), StatusCode::OK);
+    conn.execute_batch("ALTER TABLE Books RENAME COLUMN Description TO Blurb")
+        .unwrap();
+    assert_eq!(
+        request(state, "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_pool_requests_a_restart_and_stops_serving_old_books() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("library.db");
+    fs::copy(fixture("sample.db"), &path).unwrap();
+    let mut state = build_state(tmp.path());
+    state.db = LibraryPool::open(&path).unwrap();
+    fs::rename(&path, tmp.path().join("old.db")).unwrap();
+    fs::copy(fixture("sample.db"), &path).unwrap();
+    for uri in ["/books/B08G9RZBTT", "/", "/partial/library"] {
+        let html = unavailable_page(&state, uri).await;
+        assert!(html.contains("restart the viewer container"));
+        assert!(!html.contains("Project Hail Mary"));
+    }
+    assert_eq!(
+        request(state, "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }

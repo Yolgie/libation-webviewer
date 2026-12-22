@@ -20,6 +20,7 @@ fn build_state(cache_dir: &Path) -> AppState {
         books_dir: fixture("."),
         cache_dir: cache_dir.to_path_buf(),
         admin_writes_allowed: true,
+        allow_unknown_schema: false,
         enable_admin: false,
         auth: Arc::new(AuthBackend::new(None)),
     }

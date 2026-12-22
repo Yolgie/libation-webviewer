@@ -113,7 +113,8 @@ footer {
     margin-top: 3em;
     padding-top: 1em;
     border-top: 1px solid #eee;
-    color: #aaa;
+    color: #555;
+    overflow-wrap: anywhere;
     font-size: 0.85em;
 }
 
@@ -163,7 +164,8 @@ footer {
     text-decoration: underline;
 }
 
-.schema-warn {
+.schema-warn,
+.schema-guidance {
     display: block;
     margin: 1em 0;
 }
@@ -211,7 +213,16 @@ footer {
     cursor: pointer;
 }
 
-.requeue-result .requeue-ok {
-    color: #0a0;
+.requeue-result {
+    overflow-wrap: anywhere;
 }
 
+.requeue-result .requeue-ok {
+    color: #17662e;
+}
+
+
+/* A failed filter request has newer information than the page-load footer. */
+body:has(#library-results .library-unavailable) :is(.library-schema, .schema-guidance, .schema-warn) {
+    display: none;
+}

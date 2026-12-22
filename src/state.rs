@@ -22,11 +22,11 @@ pub struct AppState {
     /// or cache invalidation required.
     pub books_dir: PathBuf,
     pub cache_dir: PathBuf,
-    /// Whether the schema-drift guard considered the DB safe to write
-    /// to. Defaults to `false`; the admin write path checks this on
-    /// every request, so an unknown migration head is fail-closed.
-    /// `ALLOW_UNKNOWN_SCHEMA=1` at startup flips this on regardless.
+    /// Startup check against the read-only library, also used by the UI.
     pub admin_writes_allowed: bool,
+    /// Explicit operator opt-in for unrecognized migration IDs. A successful
+    /// startup check alone cannot authorize an unknown writable schema.
+    pub allow_unknown_schema: bool,
     /// Whether the admin surface (login, logout, requeue routes,
     /// UI affordances) is mounted at all. Driven by `ENABLE_ADMIN`.
     pub enable_admin: bool,

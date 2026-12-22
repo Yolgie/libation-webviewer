@@ -77,13 +77,17 @@ async fn detail(
     headers: HeaderMap,
     Path(asin): Path<String>,
 ) -> Response {
-    let admin = AdminContext::from_state(&state, &headers);
-    let detail = match load_detail(&state, &asin).await {
+    let target = asin.clone();
+    let (admin, result) = AdminContext::load(&state, &headers, move |conn| {
+        db::get_book_by_asin(conn, &target)
+    })
+    .await;
+    let detail = match result {
         Ok(Some(d)) => d,
         Ok(None) => return not_found(&asin),
         Err(err) => {
             error!(asin = %asin, ?err, "DB query failed for detail page");
-            return (StatusCode::INTERNAL_SERVER_ERROR, Html("DB error")).into_response();
+            return super::library::unavailable(admin);
         }
     };
 
@@ -114,14 +118,6 @@ async fn detail(
         cleaned_description,
         admin,
     })
-}
-
-async fn load_detail(state: &AppState, asin: &str) -> Result<Option<BookDetail>, db::DbError> {
-    let asin = asin.to_string();
-    state
-        .db
-        .ro(move |conn| db::get_book_by_asin(conn, &asin))
-        .await
 }
 
 async fn files_fragment(State(state): State<AppState>, Path(asin): Path<String>) -> Response {
