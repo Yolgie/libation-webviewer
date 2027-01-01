@@ -87,6 +87,10 @@ from the proposed 85% production line coverage target.
   migration heads, permissions, journal modes and storage arrangements.
   Check at least two Libation releases. Treat a network audio share and a
   live SQLite database on network storage as distinct cases.
+- [Limit each schema override to one approved migration ID](https://github.com/Yolgie/libation-webviewer/issues/95).
+  If Libation advances to another unrecognized migration, block requeue
+  even from an open book page. Keep browsing available while the library
+  remains readable.
 - [Test real-world library layouts](https://github.com/Yolgie/libation-webviewer/issues/68) with synthetic data covering
   multiple accounts, ambiguous identifiers, localized names, split files
   and custom folder templates.
