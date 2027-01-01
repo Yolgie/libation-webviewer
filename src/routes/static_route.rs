@@ -7,10 +7,9 @@ use axum::{
 };
 use mime_guess::MimeGuess;
 
-use crate::state::AppState;
 use crate::static_assets::StaticAssets;
 
-pub fn routes() -> Router<AppState> {
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new().route("/static/{*path}", get(serve_static))
 }
 

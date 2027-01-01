@@ -1,0 +1,17 @@
+{% extends "_layout.html" %}
+
+{% block title %}Waiting for library &middot; libation-webviewer{% endblock %}
+
+{% block body %}
+<h1>Library data unavailable</h1>
+<p role="alert">The viewer is waiting for a readable Libation database. It retries automatically.</p>
+<p>{{ guidance }}</p>
+<p>Requeue is unavailable while the library loads.</p>
+<a href="/">Retry library</a>
+{% endblock %}
+
+{% block compatibility %}
+{% if let Some(id) = migration %}
+    <span class="library-schema">&middot; Last observed Libation migration <code>{{ id }}</code></span>
+{% endif %}
+{% endblock %}

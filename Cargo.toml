@@ -12,9 +12,9 @@ publish = false
 [dependencies]
 # HTTP
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "fs", "time", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }   # ReaderStream for streamed downloads
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "compression-br", "set-header"] }
 
 # Templates
@@ -66,7 +66,7 @@ proptest = "1"
 tempfile = "3"
 reqwest = { version = "0.13", features = ["json"], default-features = false, optional = false }
 insta = "1"
-tower = { version = "0.5", features = ["util"] }   # ServiceExt::oneshot for handler tests
+tokio = { version = "1", features = ["test-util"] }
 tl = "0.7.8"
 
 [profile.release]

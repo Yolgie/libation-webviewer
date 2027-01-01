@@ -236,6 +236,21 @@ The requeue route is mounted only with `ENABLE_ADMIN=true`. If a password
 is configured, a missing or invalid session returns 401. A disabled startup
 write gate or missing `LIBATION_DB_RW` returns 503.
 
+## Initial library connection
+
+Bind HTTP before opening `LIBATION_DB`. Give the first probe up to 250 ms
+before serving the waiting page. A single background task opens each
+candidate read-only and runs the same queries as `/healthz`. After each
+failure, release the candidate and wait one second, doubling the delay
+up to 30 seconds. Requests never trigger additional attempts.
+
+While waiting, serve static assets, return 503 for library and book pages
+and readiness, and keep the HTMX search retry fragment available. An
+enabled requeue endpoint returns 503 without accessing a writer. Once a
+library passes the read probe, run the startup schema check and publish
+the normal router for all subsequent requests. Stop retrying at that
+point. A detected loss or replacement of that library requires a restart.
+
 ## Admin-mode mechanics
 
 Two SQLite handles, both held by the app:
@@ -363,13 +378,13 @@ deleting it costs only the next cold-start image-extraction pass.
 
 ## Graceful degradation (must always render)
 
-The user's requirement: missing data makes the experience less
-informative but must never make it broken. Every failure mode below
-has a defined fallback; none escalates to a 5xx on read paths.
+Missing optional data should leave the page usable. When the library
+itself is unavailable, return a rendered 503 page with recovery guidance.
+Search requests keep the current URL and show an inline retry action.
 
 | Failure                                              | Fallback                                                                                                  |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Libation DB unavailable | A missing database at startup prevents pool creation (#50). At runtime, failed read probes return 503 on `/healthz`. Failed pages show safe guidance and log details.    |
+| Libation DB unavailable | Retry the initial read-only connection with bounded backoff. Failed read probes return 503 on `/healthz`. Pages show recovery guidance while details stay in logs.    |
 | DB row present, no folder/file on disk               | Book renders in the list with a "missing files" badge; cover falls through to placeholder; download → 404 |
 | Folder present on disk, no matching DB row           | Surfaced in an "orphaned files" view (linkable but off the main list); ASIN parsed from the folder name.  |
 | Folder name has no `[ASIN]` token                    | Folder skipped; INFO log entry with the path so the operator can rename it.                               |

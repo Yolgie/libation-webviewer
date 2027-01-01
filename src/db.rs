@@ -199,6 +199,15 @@ impl LibraryPool {
         self.inner.identity.path()
     }
 
+    /// Use the same read snapshot for the initial mount and /healthz.
+    pub async fn check_readiness(&self) -> Result<(), DbError> {
+        self.ro(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            ping(&tx)
+        })
+        .await
+    }
+
     /// Metadata only. Rendering a page must never open the writable file.
     pub(crate) fn check_mount(&self, path: &Path) -> Result<(), IdentityError> {
         self.inner.identity.verify_write(path, None)

@@ -22,6 +22,13 @@ Until `0.1.0` is tagged, everything lives under `Unreleased`.
   The Docker quick start now binds to loopback, uses a dedicated read-only
   database directory and explains supplementary group access for shared libraries.
 
+### Fixed (startup, #50)
+
+- The viewer now serves a waiting page and returns 503 on `/healthz`
+  while the initial library is unavailable. It retries read-only and
+  recovers automatically when the first usable library appears.
+  Replacing a running viewer's library still requires a restart.
+
 ### Fixed (admin requeue, #48)
 
 - Requeue now validates the current migration and the requested book on
