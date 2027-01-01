@@ -146,6 +146,17 @@ compatibility on an isolated copy before enabling it.
 
 ### Readiness and safe restores
 
+Set `LIBATION_DB` even if storage mounts late. If the file is missing or
+the viewer cannot query it yet, the library and book pages explain the
+outage. Those pages and `/healthz` return HTTP 503. Check the mount and
+read permissions inside the container. The viewer retries read-only after
+1, 2, 4, 8 and 16 seconds, then every 30 seconds. It never creates a
+missing database or accepts requeue requests while waiting.
+
+Once the first library passes the read checks, refresh the page. No
+restart is needed for a late initial mount. The usual schema, mount and
+admin checks still apply to requeue.
+
 `/healthz` checks the library and book queries, including an empty library.
 It returns 503 when required tables or columns are missing or the read
 file has changed. It does not scan every row. An unfamiliar migration,

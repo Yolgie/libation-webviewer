@@ -1,13 +1,17 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::Router;
 use libation_webviewer::{
     auth::{self, AuthBackend},
     compatibility::Schema,
     db, routes,
     state::AppState,
 };
+use tokio::sync::watch;
+use tower::ServiceExt;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -33,9 +37,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "/cache".into())
         .into();
 
-    if !db_path.exists() {
-        warn!(path = %db_path.display(), "LIBATION_DB does not point to an existing file");
-    }
     if !books_dir.exists() {
         warn!(path = %books_dir.display(), "LIBATION_BOOKS does not exist; covers will be placeholders");
     }
@@ -71,31 +72,91 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!(books_dir = %books_dir.display(), "books directory configured; per-book routes scan it live");
 
-    let db = db::LibraryPool::open(&db_path).map_err(|e| {
-        format!(
-            "failed to open read-only DB pool at {}: {e}",
-            db_path.display()
-        )
-    })?;
-
-    let admin_writes_allowed = compute_admin_writes_allowed(&db, allow_unknown_schema).await;
-    let state = AppState {
-        db,
-        db_path_rw,
-        books_dir,
-        cache_dir,
-        admin_writes_allowed,
-        allow_unknown_schema,
-        enable_admin,
-        auth,
-    };
-    let app = routes::router(state);
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    info!(%addr, "libation-webviewer listening");
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    info!(addr = %listener.local_addr()?, "libation-webviewer listening");
+    let app = startup(db_path, enable_admin, move |db| async move {
+        let admin_writes_allowed = compute_admin_writes_allowed(&db, allow_unknown_schema).await;
+        AppState {
+            db,
+            db_path_rw,
+            books_dir,
+            cache_dir,
+            admin_writes_allowed,
+            allow_unknown_schema,
+            enable_admin,
+            auth,
+        }
+    })
+    .await;
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+async fn startup<F>(
+    path: PathBuf,
+    enable_admin: bool,
+    build_state: impl FnOnce(db::LibraryPool) -> F + Send + 'static,
+) -> Router
+where
+    F: std::future::Future<Output = AppState> + Send,
+{
+    let (publish, mut current) = watch::channel(routes::waiting(enable_admin, Schema::Unreadable));
+    tokio::spawn(async move {
+        let db = wait_for_library(&path, |schema| {
+            let _ = publish.send(routes::waiting(enable_admin, schema));
+        })
+        .await;
+        let _ = publish.send(routes::router(build_state(db).await));
+    });
+
+    // Let a healthy first probe finish before serving. A slow mount must
+    // never keep HTTP waiting for a pool checkout or a SQLite lock.
+    let _ = tokio::time::timeout(Duration::from_millis(250), current.changed()).await;
+    // Select per request so existing keep-alive connections see recovery.
+    Router::new().fallback_service(tower::service_fn(move |request| {
+        current.borrow().clone().oneshot(request)
+    }))
+}
+
+// Only the first usable library may be adopted automatically. Once the
+// viewer serves it, LibraryPool owns identity checks until process exit.
+async fn wait_for_library(path: &Path, mut on_failure: impl FnMut(Schema)) -> db::LibraryPool {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        match open_library(path.to_owned()).await {
+            Ok(pool) => {
+                info!("library is readable, checking requeue compatibility");
+                return pool;
+            }
+            Err((err, schema)) => {
+                on_failure(schema);
+                warn!(
+                    ?err,
+                    retry_seconds = delay.as_secs(),
+                    "library unavailable at startup, serving HTTP 503 and retrying"
+                );
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+async fn open_library(path: PathBuf) -> Result<db::LibraryPool, (db::DbError, Schema)> {
+    let pool = tokio::task::spawn_blocking(move || db::LibraryPool::open(path))
+        .await
+        .map_err(|err| (db::DbError::Join(err.to_string()), Schema::Unreadable))?
+        .map_err(|err| (err, Schema::Unreadable))?;
+    // A mount can briefly expose an empty or incomplete SQLite file.
+    if let Err(err) = pool.check_readiness().await {
+        let schema = pool
+            .ro(|conn| Ok(Schema::inspect(conn)))
+            .await
+            .unwrap_or(Schema::Unreadable);
+        return Err((err, schema));
+    }
+    Ok(pool)
 }
 
 fn env_truthy(name: &str) -> bool {
@@ -163,6 +224,91 @@ async fn compute_admin_writes_allowed(pool: &db::LibraryPool, allow_unknown: boo
 mod tests {
     use super::compute_admin_writes_allowed;
     use rusqlite::Connection;
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_back_off_to_thirty_seconds_and_release_incomplete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        let mut last = tokio::time::Instant::now();
+        let mut delays = [0, 1, 2, 4, 8, 16, 30, 30].into_iter();
+        let pool = super::wait_for_library(&db, |_| {
+            let now = tokio::time::Instant::now();
+            assert_eq!((now - last).as_secs(), delays.next().unwrap());
+            last = now;
+            if !db.exists() {
+                std::fs::File::create(&db).unwrap();
+            } else if delays.len() == 0 {
+                std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+            }
+        })
+        .await;
+        assert_eq!(delays.len(), 0);
+        pool.check_readiness().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn slow_startup_serves_stale_tabs_until_the_state_is_ready() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let db = root.join("library.db");
+        std::fs::copy("tests/fixtures/sample.db", &db).unwrap();
+        let (resume, paused) = tokio::sync::oneshot::channel();
+        let app = super::startup(db, true, move |db| async move {
+            paused.await.unwrap();
+            super::AppState {
+                db,
+                db_path_rw: None,
+                books_dir: root.clone(),
+                cache_dir: root,
+                admin_writes_allowed: false,
+                allow_unknown_schema: false,
+                enable_admin: true,
+                auth: super::Arc::new(super::AuthBackend::new(None)),
+            }
+        })
+        .await;
+        let request = |method: &'static str, uri: &'static str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        for (method, uri) in [
+            ("GET", "/healthz"),
+            ("GET", "/"),
+            ("POST", "/books/B08G9RZBTT/requeue"),
+        ] {
+            assert_eq!(
+                request(method, uri).await.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        let fragment = request("GET", "/partial/library?q=old").await.unwrap();
+        assert_eq!(fragment.status(), StatusCode::OK);
+        assert!(!fragment.headers().contains_key("HX-Push-Url"));
+        let html = axum::body::to_bytes(fragment.into_body(), 8192)
+            .await
+            .unwrap();
+        assert!(std::str::from_utf8(&html).unwrap().contains("Retry"));
+
+        resume.send(()).unwrap();
+        tokio::time::timeout(super::Duration::from_secs(3), async {
+            while request("GET", "/healthz").await.unwrap().status() != StatusCode::OK {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn startup_requires_explicit_override_after_a_migration() {

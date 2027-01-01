@@ -232,6 +232,14 @@ fn render<T: Template>(t: T) -> Response {
     }
 }
 
+pub(super) async fn waiting(Path(asin): Path<String>) -> Response {
+    error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &asin,
+        "Waiting for the Libation database. Reopen this book when the library is available.",
+    )
+}
+
 fn error_response(status: StatusCode, asin: &str, msg: &str) -> Response {
     requeue_response(status, asin, Some(msg))
 }

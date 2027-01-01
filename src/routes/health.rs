@@ -7,7 +7,6 @@ use axum::{
 };
 use tracing::error;
 
-use crate::db;
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -15,14 +14,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {
-    match state
-        .db
-        .ro(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            db::ping(&tx)
-        })
-        .await
-    {
+    match state.db.check_readiness().await {
         Ok(()) => (StatusCode::OK, "ok").into_response(),
         Err(err) => {
             error!(?err, "healthz: library read probe failed");

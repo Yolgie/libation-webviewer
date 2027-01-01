@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use askama::Template;
 use axum::{
     extract::{Query, State},
@@ -8,6 +10,7 @@ use axum::{
 };
 use tracing::error;
 
+use crate::compatibility::Schema;
 use crate::db;
 use crate::query::{apply, LibraryQuery};
 use crate::state::AppState;
@@ -65,7 +68,10 @@ async fn library_results(
             error!(?err, "DB unavailable in partial route");
             // HTMX swaps the error into the results section on a 200 response.
             // Leave the last successful URL intact so the user can retry.
-            render_template(LibraryErrorTemplate { admin })
+            render_template(LibraryErrorTemplate {
+                migration: admin.migration.as_deref(),
+                guidance: admin.schema_guidance,
+            })
         }
     }
 }
@@ -83,6 +89,31 @@ fn current_library_url(headers: &HeaderMap) -> Option<String> {
     // Normalize form encoding, parameter order and explicit defaults.
     let Query(query) = Query::<LibraryQuery>::try_from_uri(&uri).ok()?;
     Some(query.url_querystring())
+}
+
+#[derive(Template)]
+#[template(path = "waiting.html")]
+struct WaitingTemplate<'a> {
+    migration: Option<&'a str>,
+    guidance: &'static str,
+}
+
+pub(super) async fn waiting_results(State(schema): State<Arc<Schema>>) -> Response {
+    render_template(LibraryErrorTemplate {
+        migration: schema.migration(),
+        guidance: Some(schema.read_failure().guidance()),
+    })
+}
+
+pub(super) async fn waiting(State(schema): State<Arc<Schema>>) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        render_template(WaitingTemplate {
+            migration: schema.migration(),
+            guidance: schema.read_failure().guidance(),
+        }),
+    )
+        .into_response()
 }
 
 pub(super) fn unavailable(admin: AdminContext) -> Response {
@@ -119,8 +150,9 @@ pub struct LibraryResultsTemplate<'a> {
 
 #[derive(Template)]
 #[template(path = "library_error.html")]
-struct LibraryErrorTemplate {
-    admin: AdminContext,
+struct LibraryErrorTemplate<'a> {
+    migration: Option<&'a str>,
+    guidance: Option<&'static str>,
 }
 
 #[derive(Template)]
