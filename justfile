@@ -36,3 +36,13 @@ fixtures-mp3:
 
 fixtures-db:
     @echo "TODO: trim + anonymise the source DB into tests/fixtures/sample.db"
+
+# Install browser test dependencies in a dedicated Python environment.
+e2e-setup:
+    python3 -m venv tests/e2e/.venv
+    tests/e2e/.venv/bin/python -m pip install -r tests/e2e/requirements.txt
+
+# Drive the compiled viewer with headless Chrome or Chromium.
+e2e *args:
+    cargo build --locked --bin libation-webviewer --target-dir target
+    tests/e2e/.venv/bin/python -B tests/e2e/test_browser.py -v {{args}}

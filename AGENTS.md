@@ -49,9 +49,10 @@ cargo test --locked --test admin --test db_queries --test handlers
 
 - Run [`just ci`](justfile) before submitting code changes. Inspect coverage on
   changed production lines and distinguish inline test code from runtime behavior.
-- For HTMX changes, use the compiled viewer on loopback with isolated data and a
-  fresh browser profile. Check the visible result, keyboard access and underlying
-  state after success and failure. See the [browser test plan](docs/e2e-tests-plan.md).
+- For HTMX changes, run `just e2e-setup` once and `just e2e` to exercise the compiled
+  viewer on loopback with isolated fixtures and fresh browser contexts. Check the
+  visible result, keyboard access and underlying state after success and failure.
+  See the [browser guide](docs/e2e-tests-plan.md).
 - For container changes, run `bash .github/scripts/smoke-image.sh IMAGE ARCH` with a locally loaded image and its Docker
   architecture, such as `amd64`. This checks read-only operation. Test writes
   separately as a non-root user with the same disposable directory mounted read-only

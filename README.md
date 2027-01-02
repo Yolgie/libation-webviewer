@@ -254,11 +254,17 @@ the same effective behaviour as the original in-memory session map.
 ```sh
 mise install        # provisions Rust + cargo dev tools (see mise.toml)
 just bootstrap      # sqlite3, file, ffmpeg, musl-tools via apt
-just ci             # full local CI check (fmt + clippy + tests + coverage + audit + deny)
-just test           # tests only
+just ci             # Rust CI checks (fmt + clippy + tests + coverage + audit + deny)
+just test           # Rust tests only
+just e2e-setup      # install Playwright in a dedicated Python environment
+just e2e            # run headless browser tests against the compiled viewer
 just run            # local cargo run
 just image          # multi-arch docker build
 ```
+
+The [browser suite](docs/e2e-tests-plan.md) uses Python 3.11+ with
+`venv` and Chrome or Chromium on Linux. It starts its own loopback viewer
+and uses temporary fixtures. No running Libation instance is required.
 
 ### Choosing HTMX swap targets
 
