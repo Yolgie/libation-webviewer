@@ -2,6 +2,10 @@
 /target/
 **/*.rs.bk
 
+# Isolated browser test environment
+/tests/e2e/.venv/
+/tests/e2e/__pycache__/
+
 # Local secrets / config
 .env
 .env.local
